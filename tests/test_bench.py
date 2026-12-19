@@ -16,6 +16,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCH_PATH = ROOT / ".agent" / "scripts" / "bench.py"
@@ -144,6 +145,91 @@ class HotspotTrackingTests(unittest.TestCase):
         self.assertFalse(meta["regression_gate"]["failed"])
         self.assertIn("**PASSED**", bench.render_markdown(state))
 
+    def test_zero_percent_threshold_requires_a_real_increase(self):
+        state = new_state()
+        cfg = make_config(regression_gate=True, regression_percent=0.0, regression_min_seconds=0.05)
+        run_update(state, [current_item("slow_c", 0.20)], cfg=cfg, run_id="run-1")
+
+        unchanged = run_update(state, [current_item("slow_c", 0.20)], cfg=cfg, run_id="run-2")
+        self.assertEqual(unchanged["regressed_hotspot_ids"], [])
+        self.assertFalse(unchanged["regression_gate"]["failed"])
+
+        slower = run_update(state, [current_item("slow_c", 0.21)], cfg=cfg, run_id="run-3")
+        self.assertEqual(len(slower["regressed_hotspot_ids"]), 1)
+        self.assertTrue(slower["regression_gate"]["failed"])
+
+    def test_gate_reevaluates_current_thresholds_and_updates_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent_dir = root / ".agent"
+            state_dir = agent_dir / "state"
+            state_dir.mkdir(parents=True)
+            state_path = state_dir / "hotspots.json"
+            markdown_path = state_dir / "HOTSPOTS.md"
+            config_path = agent_dir / "config.json"
+
+            state = new_state()
+            hid = bench.hotspot_id("bench", "slow_c", "bench.c")
+            off_cfg = make_config(regression_gate=False, regression_percent=50.0, regression_min_seconds=0.05)
+            run_update(state, [current_item("slow_c", 0.10)], cfg=off_cfg, run_id="run-1")
+            run_update(state, [current_item("slow_c", 0.13)], cfg=off_cfg, run_id="run-2")
+            self.assertNotIn("## Regression gate", bench.render_markdown(state))
+            bench.write_json(state_path, state)
+            bench.write_text(markdown_path, bench.render_markdown(state))
+            bench.write_json(
+                config_path,
+                make_config(regression_gate=True, regression_percent=20.0, regression_min_seconds=0.05),
+            )
+
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                code = bench.main(["gate", "--repo-root", str(root)])
+            self.assertEqual(code, 1)
+            self.assertIn("FAILED", stderr.getvalue())
+
+            report = markdown_path.read_text(encoding="utf-8")
+            self.assertIn("## Regression gate", report)
+            self.assertIn("**FAILED**", report)
+            self.assertIn("slow_c", report)
+            self.assertIn("+30.0%", report)
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertTrue(saved["last_run"]["regression_gate"]["enabled"])
+            self.assertTrue(saved["last_run"]["regression_gate"]["failed"])
+
+            bench.write_json(
+                config_path,
+                make_config(regression_gate=True, regression_percent=60.0, regression_min_seconds=0.05),
+            )
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = bench.main(["gate", "--repo-root", str(root)])
+            self.assertEqual(code, 0)
+            self.assertIn("passed", stdout.getvalue())
+            report = markdown_path.read_text(encoding="utf-8")
+            self.assertIn("**PASSED**", report)
+            self.assertNotIn("**FAILED**", report)
+            self.assertNotIn("- Regression:", report)
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["last_run"]["regressions"], [])
+            self.assertEqual(saved["last_run"]["regressed_hotspot_ids"], [])
+
+            bench.write_json(
+                config_path,
+                make_config(regression_gate=True, regression_percent=10.0, regression_min_seconds=0.05),
+            )
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                code = bench.main(["gate", "--repo-root", str(root)])
+            self.assertEqual(code, 1)
+            self.assertIn("FAILED", stderr.getvalue())
+            report = markdown_path.read_text(encoding="utf-8")
+            self.assertIn("**FAILED**", report)
+            self.assertIn("- Regression:", report)
+            self.assertIn("slow_c", report)
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["last_run"]["regressed_hotspot_ids"], [hid])
+            self.assertEqual(len(saved["last_run"]["regressions"]), 1)
+
     def test_history_is_trimmed_to_max_history(self):
         state = new_state()
         cfg = make_config(max_history=2)
@@ -191,6 +277,87 @@ class HotspotTrackingTests(unittest.TestCase):
             reopened = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertEqual(reopened["hotspots"][0]["status"], "open")
             self.assertIsNone(reopened["hotspots"][0]["converted"])
+
+    def test_mark_updates_status_in_failed_gate_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_path = root / "hotspots.json"
+            markdown_path = root / "HOTSPOTS.md"
+            state = new_state()
+            cfg = make_config(regression_gate=True, regression_percent=20.0, regression_min_seconds=0.05)
+            run_update(state, [current_item("slow_c", 0.10)], cfg=cfg, run_id="run-1")
+            run_update(state, [current_item("slow_c", 0.15)], cfg=cfg, run_id="run-2")
+            hid = bench.hotspot_id("bench", "slow_c", "bench.c")
+            bench.write_json(state_path, state)
+            bench.write_text(markdown_path, bench.render_markdown(state))
+
+            args = types.SimpleNamespace(
+                repo_root=str(root),
+                state=str(state_path),
+                markdown=str(markdown_path),
+                id=[hid],
+                status="converted",
+                note="verified conversion",
+                pr=None,
+                commit=None,
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(bench.cmd_mark(args), 0)
+            report = markdown_path.read_text(encoding="utf-8")
+            gate_section = report.split("## Regression gate", 1)[1]
+            self.assertIn("| converted |", gate_section)
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["last_run"]["regression_gate"]["regressions"][0]["status"], "converted")
+            self.assertEqual(saved["last_run"]["regressions"][0]["status"], "converted")
+
+
+class DoctorTargetTests(unittest.TestCase):
+    def run_doctor(self, root, compile_error):
+        fake_gprof = types.SimpleNamespace(returncode=0, stdout="GNU gprof 2.42\n", stderr="")
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(bench, "probe_compiler", return_value=(True, "")),
+            mock.patch.object(bench.shutil, "which", side_effect=lambda name: f"/fake/{name}"),
+            mock.patch.object(bench.subprocess, "run", return_value=fake_gprof),
+            mock.patch.object(bench, "compile_target", side_effect=compile_error),
+            contextlib.redirect_stdout(stdout),
+        ):
+            code = bench.main(["doctor", "--repo-root", str(root)])
+        return code, stdout.getvalue()
+
+    def make_repo(self, tmp, cfg):
+        root = Path(tmp)
+        bench.write_json(root / ".agent" / "config.json", cfg)
+        bench_dir = root / "bench"
+        bench_dir.mkdir()
+        (bench_dir / "sample.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+        return root
+
+    def test_failed_auto_discovered_target_is_a_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_repo(tmp, make_config())
+            error = bench.BenchError("compile failed for bench/sample.c:\nerror: boom")
+            code, output = self.run_doctor(root, error)
+
+        self.assertEqual(code, 0)
+        self.assertIn("[auto]: build failed", output)
+        self.assertIn("the tracker will skip this auto-discovered target", output)
+        self.assertNotIn("[FAIL]", output)
+        self.assertIn("Doctor passed with", output)
+
+    def test_failed_explicit_target_still_fails_doctor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = make_config(
+                targets=[{"name": "sample-bench", "sources": ["bench/sample.c"]}]
+            )
+            root = self.make_repo(tmp, cfg)
+            error = bench.BenchError("compile failed for bench/sample.c:\nerror: boom")
+            code, output = self.run_doctor(root, error)
+
+        self.assertEqual(code, 1)
+        self.assertIn("[FAIL] target 'sample-bench' (c): build failed", output)
+        self.assertNotIn("[auto]", output)
+        self.assertIn("Doctor found", output)
 
 
 class SelectorTests(unittest.TestCase):

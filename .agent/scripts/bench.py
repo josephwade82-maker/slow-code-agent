@@ -709,14 +709,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 language = EXT_LANG.get(Path(target["sources"][0]).suffix.lower(), "unknown")
             if not language:
                 language = "custom build"
-            tag = f"target '{name}' ({language})" + (" [auto]" if target.get("auto") else "")
+            is_auto = bool(target.get("auto"))
+            tag = f"target '{name}' ({language})" + (" [auto]" if is_auto else "")
+            issue_level = "warn" if is_auto else "fail"
+            auto_note = " (auto-discovered target; the tracker will skip it)" if is_auto else ""
             if not target.get("build"):
                 cflags = [str(x) for x in cfg.get("cflags", [])] + [str(x) for x in target.get("cflags", [])]
                 ldflags = [str(x) for x in cfg.get("ldflags", [])] + [str(x) for x in target.get("ldflags", [])]
                 if "-pg" not in cflags:
-                    emit("fail", f"{tag}: cflags do not include -pg; gprof cannot sample it")
+                    emit(issue_level, f"{tag}: cflags do not include -pg; gprof cannot sample it{auto_note}")
                 if "-pg" not in ldflags:
-                    emit("fail", f"{tag}: ldflags do not include -pg; no profile may be written")
+                    emit(issue_level, f"{tag}: ldflags do not include -pg; no profile may be written{auto_note}")
                 if not has_debug_flag(cflags):
                     emit("warn", f"{tag}: cflags do not include -g; gprof may lack line details")
             else:
@@ -725,11 +728,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 binary, _ = compile_target(root, cfg, target)
             except BenchError as exc:
                 detail_lines = [ln.strip() for ln in str(exc).splitlines() if ln.strip()]
-                emit("fail", f"{tag}: build failed - {detail_lines[0] if detail_lines else 'unknown error'}")
+                detail = detail_lines[0] if detail_lines else "unknown error"
+                if is_auto:
+                    emit("warn", f"{tag}: build failed; the tracker will skip this auto-discovered target - {detail}")
+                else:
+                    emit("fail", f"{tag}: build failed - {detail}")
                 for extra in detail_lines[1:4]:
                     lines.append("         " + extra[:240])
-                if target.get("auto"):
-                    lines.append("         Add an explicit target in .agent/config.json if it needs helper sources.")
+                if is_auto:
+                    lines.append("         Add an explicit target in .agent/config.json if it needs helper sources or must fail the job.")
                 log = root / ".agent" / "build" / target["safe_name"] / "compile.log"
                 if log.exists():
                     lines.append("         Log: " + normalize_rel(root, log))
@@ -1295,26 +1302,35 @@ def regression_gate_result(run_meta: dict[str, Any], cfg: dict[str, Any]) -> dic
 
 
 def regression_gate_for_state(state: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
-    """Evaluate the gate from the latest run, with a fallback for older registries."""
+    """Evaluate the gate from the latest run with the current thresholds.
+
+    Recomputing from tracked history lets a config change take effect without a
+    new benchmark run and keeps the gate result aligned with the Markdown report.
+    Older registries without usable history fall back to saved regressions.
+    """
     last = state.get("last_run") or {}
-    regressions = last.get("regressions")
-    regressed_ids = last.get("regressed_hotspot_ids") or []
-    if not isinstance(regressions, list) or (not regressions and regressed_ids):
-        by_id = {
-            h.get("id"): h
-            for h in state.get("hotspots", [])
-            if isinstance(h, dict) and h.get("id")
-        }
-        derived: list[dict[str, Any]] = []
-        for hid in regressed_ids:
-            h = by_id.get(hid) or {}
-            hist = h.get("history") or []
-            prev = float(hist[-2].get("self_seconds") or 0.0) if len(hist) >= 2 else 0.0
-            cur = float(hist[-1].get("self_seconds") or 0.0) if hist else 0.0
-            change = ((cur - prev) / prev * 100.0) if prev > 0 else 0.0
+    reg_min = float(cfg.get("regression_min_seconds", 0.05))
+    reg_pct = float(cfg.get("regression_percent", 20.0))
+    derived: list[dict[str, Any]] = []
+    has_latest_history = False
+    for h in state.get("hotspots", []):
+        if not isinstance(h, dict) or h.get("id") is None:
+            continue
+        if h.get("last_run_id") != last.get("id"):
+            continue
+        hist = h.get("history") or []
+        if len(hist) < 2:
+            continue
+        has_latest_history = True
+        prev = float(hist[-2].get("self_seconds") or 0.0)
+        cur = float(hist[-1].get("self_seconds") or 0.0)
+        if prev <= 0 or cur <= prev or cur < reg_min:
+            continue
+        change = (cur - prev) / prev * 100.0
+        if change >= reg_pct:
             derived.append(
                 {
-                    "id": hid,
+                    "id": h.get("id"),
                     "target": h.get("target"),
                     "function": h.get("function"),
                     "file": h.get("file"),
@@ -1325,8 +1341,69 @@ def regression_gate_for_state(state: dict[str, Any], cfg: dict[str, Any]) -> dic
                     "change_percent": round(change, 1),
                 }
             )
+    if has_latest_history:
         regressions = derived
+    else:
+        regressions = last.get("regressions")
+        regressed_ids = last.get("regressed_hotspot_ids") or []
+        if not isinstance(regressions, list) or (not regressions and regressed_ids):
+            by_id = {
+                h.get("id"): h
+                for h in state.get("hotspots", [])
+                if isinstance(h, dict) and h.get("id")
+            }
+            derived = []
+            for hid in regressed_ids:
+                h = by_id.get(hid) or {}
+                hist = h.get("history") or []
+                prev = float(hist[-2].get("self_seconds") or 0.0) if len(hist) >= 2 else 0.0
+                cur = float(hist[-1].get("self_seconds") or 0.0) if hist else 0.0
+                change = ((cur - prev) / prev * 100.0) if prev > 0 else 0.0
+                derived.append(
+                    {
+                        "id": hid,
+                        "target": h.get("target"),
+                        "function": h.get("function"),
+                        "file": h.get("file"),
+                        "line": h.get("line"),
+                        "status": h.get("status") or "open",
+                        "previous_seconds": round(prev, 4),
+                        "current_seconds": round(cur, 4),
+                        "change_percent": round(change, 1),
+                    }
+                )
+            regressions = derived
+        filtered: list[dict[str, Any]] = []
+        for r in regressions if isinstance(regressions, list) else []:
+            if not isinstance(r, dict):
+                continue
+            prev = float(r.get("previous_seconds") or 0.0)
+            cur = float(r.get("current_seconds") or 0.0)
+            if prev <= 0 or cur <= prev or cur < reg_min:
+                continue
+            change = (cur - prev) / prev * 100.0
+            if change >= reg_pct:
+                item = dict(r)
+                item["change_percent"] = round(change, 1)
+                filtered.append(item)
+        regressions = filtered
     return regression_gate_result({"regressions": regressions}, cfg)
+
+
+def refresh_regression_state(state: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    """Recompute the gate and keep the report's regression fields in sync."""
+    gate = regression_gate_for_state(state, cfg)
+    last = state.get("last_run")
+    if isinstance(last, dict):
+        regressions = gate.get("regressions")
+        if not isinstance(regressions, list):
+            regressions = []
+        last["regression_gate"] = gate
+        last["regressions"] = regressions
+        last["regressed_hotspot_ids"] = [
+            r.get("id") for r in regressions if isinstance(r, dict) and r.get("id")
+        ]
+    return gate
 
 
 def update_state(
@@ -1356,8 +1433,10 @@ def update_state(
         if h is None or not history:
             new_ids.append(hid)
         if prev_self is not None and float(prev_self) > 0 and cur["self_seconds"] >= reg_min:
-            change = (cur["self_seconds"] - float(prev_self)) / float(prev_self) * 100.0
-            if change >= reg_pct:
+            prev_value = float(prev_self)
+            cur_value = float(cur["self_seconds"])
+            change = (cur_value - prev_value) / prev_value * 100.0
+            if cur_value > prev_value and change >= reg_pct:
                 regressed.append(hid)
                 cur["regression_percent"] = round(change, 1)
                 regressions.append(
@@ -1621,7 +1700,9 @@ def render_markdown(state: dict[str, Any]) -> str:
                         prev=float(r.get("previous_seconds") or 0.0),
                         cur=float(r.get("current_seconds") or 0.0),
                         change=float(r.get("change_percent") or 0.0),
-                        status=md_cell(r.get("status", "open")),
+                        status=md_cell(
+                            (updated_by_id.get(r.get("id")) or {}).get("status", r.get("status", "open"))
+                        ),
                     )
                 )
             lines.append("")
@@ -1772,12 +1853,15 @@ def cmd_gate(args: argparse.Namespace) -> int:
     root = Path(args.repo_root).resolve()
     config_path = resolve_cli_path(root, args.config, ".agent/config.json")
     state_path = resolve_cli_path(root, args.state, ".agent/state/hotspots.json")
+    markdown_path = resolve_cli_path(root, getattr(args, "markdown", None), ".agent/state/HOTSPOTS.md")
     cfg = load_config(root, config_path)
     state = load_state(state_path)
     if not state.get("last_run"):
         print("bench.py gate: no benchmark run is recorded; nothing to check.")
         return 0
-    gate = regression_gate_for_state(state, cfg)
+    gate = refresh_regression_state(state, cfg)
+    write_json(state_path, state)
+    write_text(markdown_path, render_markdown(state))
     if not gate["enabled"]:
         print(
             "bench.py gate: regression gate is off (tracking-only mode). "
@@ -1809,7 +1893,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         )
     eprint(
         "Fix the regression, or adjust regression_percent and regression_min_seconds in "
-        ".agent/config.json. The report is in .agent/state/HOTSPOTS.md."
+        f".agent/config.json. The report is in {normalize_rel(root, markdown_path)}."
     )
     return 1
 
@@ -1904,6 +1988,17 @@ def cmd_mark(args: argparse.Namespace) -> int:
             }
         else:
             h["converted"] = None
+    changed_ids = set(args.id)
+    last = state.get("last_run")
+    if isinstance(last, dict):
+        for r in last.get("regressions") or []:
+            if isinstance(r, dict) and r.get("id") in changed_ids:
+                r["status"] = args.status
+        gate = last.get("regression_gate")
+        if isinstance(gate, dict):
+            for r in gate.get("regressions") or []:
+                if isinstance(r, dict) and r.get("id") in changed_ids:
+                    r["status"] = args.status
     state["updated_at"] = at
     write_json(state_path, state)
     write_text(markdown_path, render_markdown(state))
@@ -1939,6 +2034,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gate.add_argument("--repo-root", default=".")
     p_gate.add_argument("--state", default=None)
     p_gate.add_argument("--config", default=None)
+    p_gate.add_argument("--markdown", default=None, help="Markdown report path (default: .agent/state/HOTSPOTS.md)")
     p_gate.set_defaults(func=cmd_gate)
 
     p_list = sub.add_parser("list", help="list hotspots recorded in the latest run")
