@@ -218,11 +218,173 @@ def step_command(step):
     return step.get("run") or ""
 
 
+def find_named_step(steps, name):
+    index = find_step_index(
+        steps,
+        f"step {name!r}",
+        lambda step: step.get("name") == name,
+    )
+    return index, steps[index]
+
+
 class BenchmarkWorkflowOrderTests(unittest.TestCase):
     WORKFLOWS = (
         ("GitHub", GITHUB_BENCHMARK),
         ("Forgejo", FORGEJO_BENCHMARK),
     )
+
+    def test_benchmark_step_order_matches_contract(self):
+        expected_steps = {
+            "GitHub": [
+                "Check out repository",
+                "Set up Python",
+                "Install benchmark tools",
+                "Check benchmark setup",
+                "Run benchmark tracker",
+                "Stage benchmark report artifact",
+                "Publish job summary",
+                "Upload benchmark report",
+                "Check regression gate",
+            ],
+            "Forgejo": [
+                "Check out repository",
+                "Install benchmark tools",
+                "Check benchmark setup",
+                "Run benchmark tracker",
+                "Stage benchmark report artifact",
+                "Publish job summary",
+                "Upload benchmark report",
+                "Check regression gate",
+                "Note Forgejo PR comment limitation",
+                "Commit tracking data",
+            ],
+        }
+        for platform, path in self.WORKFLOWS:
+            with self.subTest(platform=platform):
+                workflow = load_workflow(path)
+                steps = job_steps(workflow, "benchmark")
+                names = [step.get("name") for step in steps if isinstance(step, dict)]
+                self.assertEqual(
+                    names,
+                    expected_steps[platform],
+                    "the benchmark step order changed; update the workflow and the contract together",
+                )
+
+    def test_doctor_step_contract(self):
+        for platform, path in self.WORKFLOWS:
+            with self.subTest(platform=platform):
+                workflow = load_workflow(path)
+                steps = job_steps(workflow, "benchmark")
+                doctor_index, doctor = find_named_step(steps, "Check benchmark setup")
+                command = step_command(doctor)
+
+                self.assertEqual(doctor.get("shell"), "bash")
+                self.assertIn(
+                    "python3 .agent/scripts/bench.py doctor --repo-root . --config .agent/config.json",
+                    command,
+                    "the doctor step must check config and targets at the repository root",
+                )
+                self.assertIn("Slow-code doctor failed.", command)
+                self.assertIn("explicit target errors", command)
+                self.assertIn('exit "$status"', command, "the doctor step must fail the job")
+
+                tracker_index = find_step_index(
+                    steps,
+                    f"{platform} tracker step",
+                    lambda step: "bench.py run" in step_command(step),
+                )
+                self.assertLess(doctor_index, tracker_index, "doctor must run before the tracker")
+
+                convert_names = [
+                    step.get("name")
+                    for step in job_steps(workflow, "convert")
+                    if isinstance(step, dict)
+                ]
+                self.assertNotIn(
+                    "Check benchmark setup",
+                    convert_names,
+                    "the conversion job must not run the benchmark doctor step",
+                )
+
+    def test_regression_gate_contract(self):
+        expected_command = (
+            "python3 .agent/scripts/bench.py gate --repo-root . "
+            "--config .agent/config.json --state .agent/state/hotspots.json"
+        )
+        for platform, path in self.WORKFLOWS:
+            with self.subTest(platform=platform):
+                workflow = load_workflow(path)
+                steps = job_steps(workflow, "benchmark")
+                gate_index, gate = find_named_step(steps, "Check regression gate")
+
+                self.assertEqual(step_command(gate).strip(), expected_command)
+                self.assertNotIn(
+                    "if",
+                    gate,
+                    "the gate step must fail normally and must not be skipped or always-run",
+                )
+
+                tracker_index = find_step_index(
+                    steps,
+                    f"{platform} tracker step",
+                    lambda step: "bench.py run" in step_command(step),
+                )
+                summary_index, _ = find_named_step(steps, "Publish job summary")
+                self.assertLess(tracker_index, gate_index, "the gate must run after the tracker")
+                self.assertLess(summary_index, gate_index, "the report must exist before the gate")
+
+                convert_names = [
+                    step.get("name")
+                    for step in job_steps(workflow, "convert")
+                    if isinstance(step, dict)
+                ]
+                self.assertNotIn(
+                    "Check regression gate",
+                    convert_names,
+                    "the conversion job must not run the regression gate",
+                )
+
+    def test_forgejo_comment_limitation_contract(self):
+        workflow = load_workflow(FORGEJO_BENCHMARK)
+        steps = job_steps(workflow, "benchmark")
+        note_index, note = find_named_step(steps, "Note Forgejo PR comment limitation")
+        note_if = note.get("if", "")
+        command = step_command(note)
+
+        self.assertIn("always()", note_if, "the limitation note must run when the gate fails")
+        self.assertIn(
+            "github.event_name == 'pull_request'",
+            note_if,
+            "the limitation note must run only for pull requests",
+        )
+        for expected in (
+            "Forgejo does not support workflow_run",
+            "artifacts cannot be read across workflow runs",
+            "does not post a pull request comment",
+            "benchmark report is in this job summary, log and the slow-code-benchmark artifact for this run",
+            "FORGEJO_STEP_SUMMARY",
+            "GITHUB_STEP_SUMMARY",
+            "printf '\\n> %s\\n' \"$note\" >> \"$summary\"",
+        ):
+            self.assertIn(expected, command)
+
+        gate_index = find_step_index(
+            steps,
+            "Forgejo gate step",
+            lambda step: "bench.py gate" in step_command(step),
+        )
+        commit_index, _ = find_named_step(steps, "Commit tracking data")
+        self.assertLess(gate_index, note_index, "the limitation note must run after the gate")
+        self.assertLess(note_index, commit_index, "the limitation note must run before the tracking commit")
+
+        for job_name in ("benchmark", "convert"):
+            for step in job_steps(workflow, job_name):
+                if isinstance(step, dict):
+                    self.assertNotIn(
+                        "comment-pr.mjs",
+                        step_command(step),
+                        "the Forgejo workflow must not try to post a PR comment",
+                    )
 
     def test_doctor_tracker_summary_and_gate_order(self):
         for platform, path in self.WORKFLOWS:
@@ -302,6 +464,106 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
             "benchmark",
             "the GitHub record job must wait for the benchmark job and its gate",
         )
+
+    def test_forgejo_artifact_upload_contract(self):
+        workflow = load_workflow(FORGEJO_BENCHMARK)
+        steps = job_steps(workflow, "benchmark")
+        tracker_index = find_step_index(
+            steps,
+            "Forgejo tracker step",
+            lambda step: "bench.py run" in step_command(step),
+        )
+        stage_index, stage = find_named_step(steps, "Stage benchmark report artifact")
+        upload_index, upload = find_named_step(steps, "Upload benchmark report")
+        gate_index = find_step_index(
+            steps,
+            "Forgejo gate step",
+            lambda step: "bench.py gate" in step_command(step),
+        )
+
+        self.assertLess(tracker_index, stage_index, "stage the report after the tracker")
+        self.assertLess(stage_index, upload_index, "upload the staged report")
+        self.assertLess(upload_index, gate_index, "upload before the gate so a failed gate keeps the report")
+        self.assertIn("always()", stage.get("if", ""))
+        self.assertIn("always()", upload.get("if", ""))
+
+        stage_command = step_command(stage)
+        for expected in (
+            ".agent/benchmark-report.fresh",
+            "hotspots.json",
+            "HOTSPOTS.md",
+            "benchmark-report.txt",
+            "slow-code-artifact",
+        ):
+            self.assertIn(expected, stage_command)
+
+        self.assertEqual(
+            upload.get("uses"),
+            "https://data.forgejo.org/forgejo/upload-artifact@v4",
+        )
+        upload_with = upload.get("with") or {}
+        self.assertEqual(upload_with.get("name"), "slow-code-benchmark")
+        self.assertEqual(upload_with.get("path"), "slow-code-artifact")
+        self.assertEqual(str(upload_with.get("if-no-files-found")), "ignore")
+
+    def test_forgejo_checkouts_do_not_persist_credentials(self):
+        workflow = load_workflow(FORGEJO_BENCHMARK)
+        for job_name in ("benchmark", "convert"):
+            with self.subTest(job=job_name):
+                steps = job_steps(workflow, job_name)
+                checkout = find_step_index(
+                    steps,
+                    "Forgejo checkout step",
+                    lambda step: "actions/checkout@" in str(step.get("uses", "")),
+                )
+                checkout_with = steps[checkout].get("with") or {}
+                self.assertEqual(
+                    str(checkout_with.get("persist-credentials")),
+                    "false",
+                    "Forgejo checkout must not save the repository token in git config",
+                )
+
+        benchmark_steps = job_steps(workflow, "benchmark")
+        tracking = find_step_index(
+            benchmark_steps,
+            "Forgejo tracking commit step",
+            lambda step: step.get("name") == "Commit tracking data",
+        )
+        tracking_step = benchmark_steps[tracking]
+        self.assertIn("TOKEN", tracking_step.get("env") or {})
+        self.assertIn("credential.helper", step_command(tracking_step))
+
+        convert_steps = job_steps(workflow, "convert")
+        push = find_step_index(
+            convert_steps,
+            "Forgejo conversion commit step",
+            lambda step: step.get("name") == "Commit, push and open pull request",
+        )
+        push_step = convert_steps[push]
+        self.assertIn("TOKEN", push_step.get("env") or {})
+        self.assertIn("credential.helper", step_command(push_step))
+
+    def test_job_summaries_sanitize_report_text(self):
+        for platform, path in self.WORKFLOWS:
+            with self.subTest(platform=platform):
+                workflow = load_workflow(path)
+                steps = job_steps(workflow, "benchmark")
+                summary = find_step_index(
+                    steps,
+                    "job summary step",
+                    lambda step: step.get("name") == "Publish job summary",
+                )
+                command = step_command(steps[summary])
+                self.assertIn(
+                    "sanitize-markdown.mjs",
+                    command,
+                    "the job summary must sanitize report text before appending it",
+                )
+                self.assertNotIn(
+                    "cat .agent/state/HOTSPOTS.md",
+                    command,
+                    "the job summary must not append the raw report",
+                )
 
     def test_forgejo_comment_note_and_record_order(self):
         workflow = load_workflow(FORGEJO_BENCHMARK)

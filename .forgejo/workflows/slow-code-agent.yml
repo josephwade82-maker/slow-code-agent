@@ -26,6 +26,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: https://data.forgejo.org/actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install benchmark tools
         run: |
@@ -35,6 +37,7 @@ jobs:
       - name: Check benchmark setup
         shell: bash
         run: |
+          unset FORGEJO_TOKEN GITHUB_TOKEN
           status=0
           python3 .agent/scripts/bench.py doctor --repo-root . --config .agent/config.json || status=$?
           if [ "$status" -ne 0 ]; then
@@ -45,6 +48,7 @@ jobs:
       - name: Run benchmark tracker
         shell: bash
         run: |
+          unset FORGEJO_TOKEN GITHUB_TOKEN
           set -o pipefail
           python3 .agent/scripts/bench.py run \
             --repo-root . \
@@ -53,6 +57,29 @@ jobs:
             --markdown .agent/state/HOTSPOTS.md | tee .agent/benchmark-report.txt
           touch .agent/benchmark-report.fresh
 
+      - name: Stage benchmark report artifact
+        if: always()
+        shell: bash
+        run: |
+          rm -rf slow-code-artifact
+          mkdir -p slow-code-artifact/logs
+          if [ -f .agent/benchmark-report.fresh ]; then
+            for name in hotspots.json HOTSPOTS.md; do
+              if [ -f ".agent/state/$name" ]; then
+                cp ".agent/state/$name" "slow-code-artifact/$name"
+              fi
+            done
+            if [ -f .agent/benchmark-report.txt ]; then
+              cp .agent/benchmark-report.txt slow-code-artifact/benchmark-report.txt
+            fi
+          fi
+          for file in .agent/build/*/run.log .agent/build/*/compile.log; do
+            [ -f "$file" ] || continue
+            target="slow-code-artifact/logs/$(basename "$(dirname "$file")")"
+            mkdir -p "$target"
+            cp "$file" "$target/"
+          done
+
       - name: Publish job summary
         if: always()
         shell: bash
@@ -60,12 +87,20 @@ jobs:
           for summary in "${FORGEJO_STEP_SUMMARY:-}" "${GITHUB_STEP_SUMMARY:-}"; do
             if [ -n "$summary" ]; then
               if [ -f .agent/benchmark-report.fresh ] && [ -f .agent/state/HOTSPOTS.md ]; then
-                cat .agent/state/HOTSPOTS.md >> "$summary"
+                node .agent/ci/sanitize-markdown.mjs .agent/state/HOTSPOTS.md >> "$summary"
               else
                 printf '\nNo fresh benchmark report was produced.\n' >> "$summary"
               fi
             fi
           done
+
+      - name: Upload benchmark report
+        if: always()
+        uses: https://data.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: slow-code-benchmark
+          path: slow-code-artifact
+          if-no-files-found: ignore
 
       - name: Check regression gate
         shell: bash
@@ -75,7 +110,7 @@ jobs:
         if: ${{ always() && github.event_name == 'pull_request' }}
         shell: bash
         run: |
-          note="Forgejo does not support workflow_run, and artifacts cannot be read across workflow runs. This workflow does not post a pull request comment from PR-run code. The benchmark report is in this job summary and log."
+          note="Forgejo does not support workflow_run, and artifacts cannot be read across workflow runs. This workflow does not post a pull request comment from PR-run code. The benchmark report is in this job summary, log and the slow-code-benchmark artifact for this run."
           echo "$note"
           for summary in "${FORGEJO_STEP_SUMMARY:-}" "${GITHUB_STEP_SUMMARY:-}"; do
             if [ -n "$summary" ]; then
@@ -86,6 +121,8 @@ jobs:
       - name: Commit tracking data
         if: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
         shell: bash
+        env:
+          TOKEN: ${{ github.token }}
         run: |
           # Avoid a loop if a token-authored push starts this workflow again.
           if [ "$(git log -1 --format=%s)" = "chore(agent): update slow-code hotspots" ]; then
@@ -99,7 +136,9 @@ jobs:
             echo "No tracking data changed."
           else
             git commit -m "chore(agent): update slow-code hotspots"
-            git push
+            git -c credential.helper= \
+              -c credential.helper='!f() { echo username=x-access-token; echo "password=${TOKEN}"; }; f' \
+              push
           fi
 
   convert:
@@ -112,6 +151,7 @@ jobs:
         uses: https://data.forgejo.org/actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install tools
         run: |
@@ -130,13 +170,17 @@ jobs:
           fi
 
       - name: Install agent dependencies
-        run: npm ci --prefix .agent/ci --omit=dev --no-audit --no-fund
+        shell: bash
+        run: |
+          unset FORGEJO_TOKEN GITHUB_TOKEN
+          npm ci --prefix .agent/ci --omit=dev --no-audit --no-fund
 
       - name: Ask Freebuff to convert slow code to Rust
         env:
           CODEBUFF_API_KEY: ${{ secrets.CODEBUFF_API_KEY }}
           CONVERT_REQUEST: ${{ inputs.convert }}
         run: |
+          unset FORGEJO_TOKEN GITHUB_TOKEN
           export PATH="$HOME/.cargo/bin:$PATH"
           node .agent/ci/convert.mjs --request "$CONVERT_REQUEST" --repo-root .
 
@@ -166,7 +210,9 @@ jobs:
             exit 1
           fi
           git commit -m "feat(agent): convert slow code to Rust"
-          git push -u origin "$BRANCH"
+          git -c credential.helper= \
+            -c credential.helper='!f() { echo username=x-access-token; echo "password=${TOKEN}"; }; f' \
+            push -u origin "$BRANCH"
           node .agent/ci/open-pr.mjs \
             --provider forgejo \
             --base "$BASE" \

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCRIPT = path.join(ROOT, '.agent', 'ci', 'comment-pr.mjs')
+const SANITIZER = path.join(ROOT, '.agent', 'ci', 'sanitize-markdown.mjs')
 const MARKER = '<!-- slow-code-agent:hotspots -->'
 
 function buildReport({ rowCount = 5, newHotspots = '', regressions = [], gate = '', notes = '' } = {}) {
@@ -259,6 +260,24 @@ test('sanitizes untrusted report text in comments', async (t) => {
   assert.ok(!body.includes('](https://evil.test'))
   assert.ok(body.includes('https[:]//bare.test/path'))
   assert.ok(body.includes('@\u200buser'))
+})
+
+test('sanitizes report text for job summaries', (t) => {
+  const work = mkdtempSync(path.join(tmpdir(), 'summary-markdown-test-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const reportPath = path.join(work, 'HOTSPOTS.md')
+  writeFileSync(
+    reportPath,
+    '# Report\n<img src=x onerror=alert(1)> [click](https://evil.test) https://bare.test @user ![pic](https://evil.test/x.png)\n',
+  )
+  const result = spawnSync(process.execPath, [SANITIZER, reportPath], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /# Report/)
+  assert.ok(!result.stdout.includes('<img'))
+  assert.ok(result.stdout.includes('&lt;img'))
+  assert.ok(!result.stdout.includes('](https://evil.test'))
+  assert.ok(result.stdout.includes('https[:]//bare.test'))
+  assert.ok(result.stdout.includes('@\u200buser'))
 })
 
 test('soft-fail skips the comment when the token is read-only', async (t) => {

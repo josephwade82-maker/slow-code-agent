@@ -238,6 +238,27 @@ else
   fail "--check fails when the C compiler cannot link"
 fi
 
+# --check warns when Objective-C support is missing but C and C++ work
+BAD_OBJC="$TMP_ROOT/bad-objc-bin"
+cp -R "$GOOD_BIN" "$BAD_OBJC"
+cat > "$BAD_OBJC/gcc" <<'TOOL'
+#!/bin/sh
+case " $* " in
+  *.m*) exit 1 ;;
+esac
+exit 0
+TOOL
+chmod +x "$BAD_OBJC/gcc"
+run_setup "$BAD_OBJC" "$SETUP" --check
+if [ "$LAST_RC" -eq 0 ] \
+  && grep -Fq "Objective-C compiler support" "$OUT" \
+  && grep -Fq "install gobjc" "$OUT" \
+  && grep -Fq "Tool check passed." "$OUT"; then
+  pass "--check warns when Objective-C support is missing"
+else
+  fail "--check warns when Objective-C support is missing"
+fi
+
 # --check fails when Node.js is too old
 BAD_NODE="$TMP_ROOT/bad-node-bin"
 cp -R "$GOOD_BIN" "$BAD_NODE"

@@ -62,6 +62,7 @@ REQUIRED_PACKAGE_FILES=(
   ".agent/ci/convert.mjs"
   ".agent/ci/open-pr.mjs"
   ".agent/ci/comment-pr.mjs"
+  ".agent/ci/sanitize-markdown.mjs"
   ".agent/ci/package.json"
   ".agent/ci/package-lock.json"
   ".agent/state/hotspots.json"
@@ -71,6 +72,7 @@ REQUIRED_PACKAGE_FILES=(
   ".forgejo/workflows/slow-code-agent.yml"
 )
 SELF_CHECK_EXTRA_FILES=(
+  "pre-use-check.sh"
   "run-demo.sh"
   "verify-demo.sh"
   "demo/README.md"
@@ -603,10 +605,10 @@ if command -v gcc >/dev/null 2>&1; then
   if gcc -O2 -g -pg -std=gnu11 "$TMP_DIR/probe.m" -o "$TMP_DIR/probe-objc" -pg >/dev/null 2>&1; then
     report_ok "Objective-C compiler support (gcc): compiled and linked a -pg probe"
   else
-    report_missing "Objective-C compiler support: cannot compile and link a -pg probe; install gobjc (Debian/Ubuntu package: gobjc)"
+    report_warn "Objective-C compiler support (.m files): cannot compile and link a -pg probe; install gobjc if you benchmark .m sources (Debian/Ubuntu package: gobjc)"
   fi
 else
-  report_missing "Objective-C compiler support: gcc is not installed"
+  report_warn "Objective-C compiler support (.m files): gcc is not installed; install gobjc if you benchmark .m sources"
 fi
 
 printf 'int main() { return 0; }\n' > "$TMP_DIR/probe.mm"

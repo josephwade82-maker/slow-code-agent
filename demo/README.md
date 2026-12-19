@@ -23,11 +23,19 @@ sudo apt-get install --yes --no-install-recommends python3 gcc g++ gobjc gobjc++
 
 `setup.sh` also checks Node.js 22 or newer (with `npm`) and the Rust toolchain (`rustc` and `cargo`). It exits with code 1 if these are missing, even when you only run the demo benchmarks. Install Node.js from <https://nodejs.org> and Rust from <https://rustup.rs> before you run `./run-demo.sh`, `./verify-demo.sh` or `./setup.sh`.
 
-The Objective-C test needs `gobjc`. If it is missing, `setup.sh --check` fails. `tests/run_tests.sh` also checks for a working Objective-C compiler before it runs any tests and prints a `gobjc` install hint if the compiler is missing or broken.
+The Objective-C test needs `gobjc`. If it is missing, `setup.sh --check` warns, and the demo's Objective-C test fails. `tests/run_tests.sh` checks for a working Objective-C compiler before it runs any tests and prints a `gobjc` install hint if the compiler is missing or broken.
 
 ## Local check without a remote repository
 
-For a short one-command check, run this from the package folder:
+For the quick pre-use check before using the package on a real repository, run this from the package folder:
+
+```bash
+./pre-use-check.sh
+```
+
+This runs the setup self-test, benchmark tests, comment tests and workflow checks without changing a real repository. See `.agent/README.md` for details.
+
+For a short one-command demo check, run this from the package folder:
 
 ```bash
 ./run-demo.sh
@@ -49,9 +57,9 @@ For a full package check, run:
 ./setup.sh --self-check
 ```
 
-This runs the same local checks as `./verify-demo.sh`. It needs the real tools from the requirements above, but no GitHub or Forgejo account. It validates the shipped demo project and package files end to end in a temporary repository.
+This runs `./verify-demo.sh`, including the setup self-test and package tests. It needs the real tools from the requirements above, but no GitHub or Forgejo account. It validates the shipped demo project and package files end to end in a temporary repository.
 
-You can also run `./verify-demo.sh` directly. It copies the demo into a temporary git repository and runs setup, doctor, tracker, report, a real regression gate check, demo tests and package tests. The gate check raises the `slow_c` workload, checks the failed gate output, the report and exit code 1, then restores the baseline. It removes the temporary repository on success. Add `--keep` to keep the temporary repository and a copy of the failed gate report for inspection.
+You can also run `./verify-demo.sh` directly. It copies the demo into a temporary git repository and runs setup, doctor, tracker, report, a real regression gate check, demo tests, package tests and the setup self-test. The gate check raises the `slow_c` workload, checks the failed gate output, the report and exit code 1, then restores the baseline. It removes the temporary repository on success. Add `--keep` to keep the temporary repository and a copy of the failed gate report for inspection.
 
 Or run these steps by hand from the package folder (the folder that contains `setup.sh`, `.agent/`, `.github/` and `.forgejo/`).
 
@@ -100,11 +108,11 @@ A real conversion needs a remote repository, a Freebuff/Codebuff API key and the
 1. Create a test repository on GitHub or Forgejo. Do not use a production repository.
 2. Push the committed demo repository from the local steps above to the remote `main` branch.
 3. Add the `CODEBUFF_API_KEY` repository secret and enable pull request creation as described in `.agent/README.md`.
-4. Wait for the benchmark workflow on `main` to finish and commit the tracking state. Pull those commits locally if you want to inspect them.
+4. Wait for the benchmark workflow on `main` to finish and commit the tracking state. Pull those commits locally if you want to inspect them. You can also open the workflow run and download the `slow-code-benchmark` artifact to inspect `hotspots.json` and `HOTSPOTS.md`. On both GitHub and Forgejo, look for the **Artifacts** section on the run details page.
 5. Open the **Actions** tab, select **Slow-code benchmark agent**, choose **Run workflow**, and set `convert` to `top`.
 6. Watch the `convert` job. It should run the agent, rerun the benchmark, run the test command reported by the agent (the demo test command is `sh tests/run_tests.sh`), mark the hotspot as converted, push a branch and open a pull request.
 7. Check the pull request. It should contain the Rust change, build wiring, the updated registry and a summary with tests and benchmark results. Run `sh tests/run_tests.sh` on the pull request branch to confirm the demo tests pass.
-8. Clean up the test after you finish. Do not merge the conversion pull request. The workflow also commits tracking changes to `main` when it commits `.agent/state/hotspots.json` and `.agent/state/HOTSPOTS.md`.
+8. Clean up the test after you finish. Do not merge the conversion pull request. The initial benchmark workflow on `main` commits tracking changes to `main`. The conversion run commits its registry changes on the conversion branch and pull request.
 
    **Close the pull request and delete the branch:**
 

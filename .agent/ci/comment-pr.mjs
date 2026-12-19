@@ -26,6 +26,7 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
+import { sanitizeUntrustedMarkdown } from './sanitize-markdown.mjs'
 
 const MARKER = '<!-- slow-code-agent:hotspots -->'
 const MAX_COMMENT_LENGTH = 60000
@@ -121,17 +122,6 @@ function parseSections(report) {
   }
   if (current) sections.push(current)
   return sections
-}
-
-function sanitizeUntrustedMarkdown(text) {
-  return String(text)
-    .replace(/\r\n?/g, '\n')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/\b(https?):\/\//gi, '$1[:]//')
-    .replace(/@/g, '@\u200b')
 }
 
 function loadCommentSettings(args) {

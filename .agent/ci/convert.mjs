@@ -78,7 +78,7 @@ function isProtectedAutomationFile(file) {
   return (
     file.startsWith('.github/') ||
     file.startsWith('.forgejo/') ||
-    (file.startsWith('.agent/') && file !== '.agent/config.json' && !file.startsWith('.agent/state/'))
+    (file.startsWith('.agent/') && file !== '.agent/config.json')
   )
 }
 
@@ -257,6 +257,7 @@ async function main() {
     '.agent/ci/convert.mjs',
     '.agent/ci/open-pr.mjs',
     '.agent/ci/comment-pr.mjs',
+    '.agent/ci/sanitize-markdown.mjs',
     '.agent/ci/package.json',
     '.agent/ci/package-lock.json',
     '.agent/agents/cpp-rust-benchmarker.ts',
@@ -273,6 +274,17 @@ async function main() {
     mkdirSync(path.dirname(dest), { recursive: true })
     copyFileSync(full, dest)
     protectedFiles.push(rel)
+  }
+  const stateSnapshot = path.join(trustedTempDir, 'state')
+  const stateFiles = ['.agent/state/hotspots.json', '.agent/state/HOTSPOTS.md']
+  const savedStateFiles = []
+  for (const rel of stateFiles) {
+    const full = path.join(root, rel)
+    if (!existsSync(full)) continue
+    const dest = path.join(stateSnapshot, rel)
+    mkdirSync(path.dirname(dest), { recursive: true })
+    copyFileSync(full, dest)
+    savedStateFiles.push(rel)
   }
 
   let state
@@ -444,6 +456,15 @@ Finish with a short report of what changed, tests and benchmark results, and any
       'The agent created or changed git commits during the run. Revert those commits and run the ' +
         'request again. No hotspots were marked converted.',
     )
+  }
+
+  // The agent may run bench.py while checking its work, and untrusted edits
+  // could also touch the registry. Always restore the baseline state before
+  // the trusted benchmark checks and marks the result.
+  for (const rel of savedStateFiles) {
+    const dest = path.join(root, rel)
+    mkdirSync(path.dirname(dest), { recursive: true })
+    copyFileSync(path.join(stateSnapshot, rel), dest)
   }
 
   const alteredProtected = protectedFiles.filter((rel) => {

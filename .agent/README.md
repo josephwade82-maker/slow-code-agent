@@ -9,15 +9,16 @@ It has two parts:
 
 New here? Follow [Try the demo project](#try-the-demo-project) to run one small C, C++ and Objective-C sample before you configure real targets.
 
-The agent package lives in `.agent/` (singular), as requested. Freebuff's normal project loader reads `.agents/` (plural), so the CI runner loads `.agent/agents` explicitly instead of moving the agent.
+The agent package lives in `.agent/` (singular). Freebuff's normal project loader reads `.agents/` (plural), so the CI runner loads `.agent/agents` explicitly instead of moving the agent.
 
 ## Files
 
 | Path | Purpose |
 | --- | --- |
+| `pre-use-check.sh` (package root) | One-command pre-use check: runs the setup self-test, benchmark tests, comment tests and workflow checks without changing a real repository. |
 | `setup.sh` (package root; installed as `.agent/setup.sh`) | Copies the agent and workflow files into an existing repository, checks the required tools, and has `--self-test` and `--self-check` modes. |
 | `run-demo.sh` (package root) | Short one-step demo check: copies `demo/` into a temporary git repository, then runs setup, tool check, sample tests, tracker, report check and the tracking-only gate. It removes the temporary repository on exit. |
-| `verify-demo.sh` (package root) | Full local check: copies `demo/` into a temporary git repository, then runs setup, doctor, tracker, report, a real regression gate failure check, demo tests and package tests. The gate check restores the baseline. |
+| `verify-demo.sh` (package root) | Full local check: copies `demo/` into a temporary git repository, then runs setup, doctor, tracker, report, a real regression gate failure check, demo tests, package tests and the setup self-test. The gate check restores the baseline. |
 | `.agent/agents/cpp-rust-benchmarker.ts` | Freebuff custom agent definition and conversion rules. |
 | `.agent/config.json` | Benchmark targets, flags, thresholds and discovery settings. |
 | `.agent/scripts/bench.py` | Check setup (`doctor`), build, profile, parse, track, gate, select and mark hotspots. Python 3.9+, standard library only. |
@@ -26,13 +27,14 @@ The agent package lives in `.agent/` (singular), as requested. Freebuff's normal
 | `.agent/ci/convert.mjs` | Headless Freebuff run for a conversion request, with post-run validation. |
 | `.agent/ci/open-pr.mjs` | Opens the pull request on GitHub or Forgejo through the REST API. |
 | `.agent/ci/comment-pr.mjs` | Posts or updates the sticky slowest-code table comment on a pull request. Used by the GitHub trusted comment workflow; supports GitHub and Forgejo APIs for manual use. Supports full and compact comment modes. |
+| `.agent/ci/sanitize-markdown.mjs` | Sanitizes report text before it enters a job summary or pull request comment. Shared by the comment helper and the benchmark workflows. |
 | `.agent/ci/package.json`, `package-lock.json` | Pinned `@codebuff/sdk` dependency (the headless SDK is still named Codebuff). |
-| `.github/workflows/slow-code-agent.yml` | GitHub Actions workflow: benchmark on PR/push, PR hotspot comment, conversion on manual dispatch. |
+| `.github/workflows/slow-code-agent.yml` | GitHub Actions workflow: benchmark on PR/push, artifact upload, conversion on manual dispatch. PR comments use the trusted follow-up workflow below. |
 | `.github/workflows/slow-code-agent-comment.yml` | Trusted GitHub follow-up that posts the PR comment for all pull requests from the benchmark artifact. It never runs PR code. |
-| `.github/workflows/package-tests.yml` | Package CI: runs the Python tests, Node tests, setup script tests, `setup.sh --self-test` and the demo end-to-end test on every push and pull request. `setup.sh` does not copy this workflow into target repositories. |
-| `.forgejo/workflows/slow-code-agent.yml` | Forgejo Actions workflow: benchmark on PR/push, report in the job summary, conversion on manual dispatch. It does not post PR comments; see the Forgejo limitation under Benchmark job. |
+| `.github/workflows/package-tests.yml` | Package CI: runs the Python tests, Node tests, setup script tests, `setup.sh --self-test`, the demo end-to-end test and `verify-demo.sh` on every push and pull request. `setup.sh` does not copy this workflow into target repositories. |
+| `.forgejo/workflows/slow-code-agent.yml` | Forgejo Actions workflow: benchmark on PR/push, report in the job summary and uploaded artifact, conversion on manual dispatch. It does not post PR comments; see the Forgejo limitation under Benchmark job. |
 | `demo/` | Small C, C++ and Objective-C demo project with tests for checking setup, tracking, reports and a conversion request before using a real repository. |
-| `tests/` | Automated package tests for `bench.py`, PR comments, conversion safeguards, setup and the demo end-to-end flow. These stay in the package and are not copied by `setup.sh`. |
+| `tests/` | Automated package tests for `bench.py`, workflow checks, PR comments, conversion safeguards, setup and the demo end-to-end flow. These stay in the package and are not copied by `setup.sh`. |
 
 The agent and its state are inside `.agent/`. The workflow files must be in `.github/workflows/` and `.forgejo/workflows/` because GitHub and Forgejo only read workflows from those paths.
 
@@ -40,7 +42,7 @@ The agent and its state are inside `.agent/`. The workflow files must be in `.gi
 
 - Linux CI runner (the included workflows use Ubuntu via `ubuntu-latest` or `node:24-bookworm`).
 - `python3` 3.9 or newer.
-- `gcc`, `g++`, `gobjc` (Objective-C), `gobjc++` (Objective-C++), `binutils` (`gprof`, `c++filt`).
+- `gcc`, `g++`, `binutils` (`gprof`, `c++filt`). `gobjc` is needed for Objective-C (`.m`) targets and `gobjc++` for Objective-C++ (`.mm`) targets.
 - Rust toolchain (`rustc`, `cargo`) for conversions. It is installed by the conversion job.
 - Node.js 22 or newer for conversions and the CI comment helper. CI runners provide it.
 - A Freebuff/Codebuff API key for conversions only.
@@ -67,7 +69,7 @@ You can also call `/path/to/package/setup.sh` from inside the target repository 
 
 The script does these things:
 
-1. Checks the required tools and prints install hints for anything missing. It checks Python 3.9+, `git`, Node.js 22+, `npm`, `rustc` and `cargo`. It compiles and links small `-pg` probes with `gcc` and `g++` for C, C++ and Objective-C, checks that `gprof` and `c++filt` actually run, and warns when Objective-C++ (for `.mm` files) or an API key is missing. A broken tool fails the check instead of passing on its name alone.
+1. Checks the required tools and prints install hints for anything missing. It checks Python 3.9+, `git`, Node.js 22+, `npm`, `rustc` and `cargo`. It compiles and links small `-pg` probes with `gcc` and `g++` for C and C++, and checks Objective-C and Objective-C++ support as warnings. It checks that `gprof` and `c++filt` actually run, and warns when Objective-C, Objective-C++ or an API key is missing. A broken required tool fails the check instead of passing on its name alone.
 2. Checks that every shipped runtime file exists in the package before copying.
 3. Copies `.agent/` and all workflow files into the target repository. It also copies itself to `.agent/setup.sh` so the target can check tools later.
 4. Reports which files were added, updated, kept or already up to date.
@@ -75,7 +77,7 @@ The script does these things:
 
 On a first install, the script adds all files. On a later run it keeps the existing `.agent/config.json`, `.agent/state/hotspots.json`, `.agent/state/HOTSPOTS.md` and `.agent/.gitignore`, and adds them if they are missing. Other managed files, `.agent/setup.sh` and the workflows are updated to the package version.
 
-The script exits with code 1 when a required tool is missing or when the project check fails. It still copies the files, so you can install tools or fix the project setup and run it again. A missing API key or missing `gobjc++` is a warning, not a failure.
+The script exits with code 1 when a required tool is missing or when the project check fails. It still copies the files, so you can install tools or fix the project setup and run it again. A missing API key, `gobjc` or `gobjc++` is a warning, not a failure. `bench.py doctor` still fails when a configured target needs the missing Objective-C compiler.
 
 Check tools without copying files:
 
@@ -90,6 +92,18 @@ Check tools without copying files:
 `--check` only checks the tools. It does not copy files or run the project `bench.py doctor` check.
 
 Set `CODEBUFF_API_KEY` (or `FREEBUFF_API_KEY`) in your shell to silence the API key warning. CI jobs use the repository secret instead.
+
+### Pre-use check
+
+Run this one command from the package folder before you use the package on a real repository:
+
+```bash
+./pre-use-check.sh
+```
+
+It runs the setup self-test, the benchmark tests (`tests/test_bench.py`), the comment tests (`tests/test_comment_pr.mjs`) and the workflow checks (`tests/test_workflows.py`). It needs Python 3.9+ and Node.js 22+. It does not need compilers, an API key or network access, and it does not change a real repository. It exits with code 0 only when all four checks pass.
+
+For the full demo run with real compilers, use `./setup.sh --self-check` or `./verify-demo.sh`.
 
 ### Test setup.sh before using a real repository
 
@@ -118,7 +132,7 @@ Run this from the full package folder to validate the shipped demo project and p
 ./setup.sh --self-check
 ```
 
-It runs `./verify-demo.sh` locally, which also runs `./run-demo.sh` through `tests/test_demo_e2e.sh`: setup, doctor, tracker, report, the regression gate, the gate failure and restore, demo tests and all package tests. The demo runs in temporary git repositories, so it does not touch a real repository or contact GitHub or Forgejo. This needs the real tools from [Requirements](#requirements) and the full package folder, including `demo/`, `tests/`, `run-demo.sh` and `verify-demo.sh`. To keep the temporary repository for inspection, run `./verify-demo.sh --keep` instead.
+It runs `./verify-demo.sh` locally, which also runs `./run-demo.sh` through `tests/test_demo_e2e.sh`: setup, doctor, tracker, report, the regression gate, the gate failure and restore, demo tests, all package tests and the setup self-test. The demo runs in temporary git repositories, so it does not touch a real repository or contact GitHub or Forgejo. This needs the real tools from [Requirements](#requirements) and the full package folder, including `demo/`, `tests/`, `run-demo.sh` and `verify-demo.sh`. To keep the temporary repository for inspection, run `./verify-demo.sh --keep` instead.
 
 ### Manual install
 
@@ -334,7 +348,7 @@ Selectors: `top`, `top:N`, ranks (`1`, `1,3`, `1-3`), hotspot ID (full or unique
 Run `bench.py doctor` before you push or start the benchmark to catch setup problems early. It does not change the registry or run the benchmarks. It checks:
 
 - **Config:** the JSON file loads and the values are valid. If the file is missing, it warns and uses the built-in defaults. It also prints whether the regression gate is on or off.
-- **Compilers:** each configured compiler exists and can compile and link a small `-pg` probe for C, C++, Objective-C and Objective-C++. Objective-C++ (`objcpp`) is optional and only gives a warning unless a target uses `.mm` or `language: "objcpp"`.
+- **Compilers:** `gcc` and `g++` must exist and compile and link a small `-pg` probe for C and C++. Objective-C (`.m` or `language: "objc"`) and Objective-C++ (`.mm` or `language: "objcpp"`) are required only when a target uses them; otherwise a missing compiler is a warning.
 - **Tools:** `gprof` exists and runs. A missing `c++filt` gives a warning only.
 - **Targets:** explicit or auto-discovered targets resolve, direct-compiled targets use `-pg` and `-g`, and every target builds. Custom build commands run, but the doctor cannot check their flags; it prints a warning.
 
@@ -347,13 +361,31 @@ The doctor exits with code 0 when all required checks pass and 1 when any check 
 Runs on pull requests, pushes to `main`, and manual dispatch with an empty `convert` field.
 
 - Before the tracker, the benchmark job runs `python3 .agent/scripts/bench.py doctor`. It checks compilers, gprof, config and targets. A failed check stops the job early with a clear message before the benchmark runs.
-- No API key or AI call is used. The benchmark job has read-only repository access and checks out with `persist-credentials: false`.
-- The report goes to the job log and step summary. GitHub stages the registry, report and build/run logs in `slow-code-artifact/` and uploads that directory as the artifact. The staging directory avoids hidden-file exclusion and makes artifact paths predictable.
+- No API key or AI call is used. On GitHub, the benchmark job has read-only repository access (`permissions: contents: read`). Both benchmark checkouts set `persist-credentials: false`. On Forgejo, the build and tracker steps remove `FORGEJO_TOKEN` and `GITHUB_TOKEN` from their environment, and the workflow token is used only for the tracking push on the default branch.
+- The report goes to the job log and step summary. Both workflows stage the fresh registry, report, text log and build/run logs in `slow-code-artifact/` and upload that directory as the `slow-code-benchmark` artifact. The staging directory avoids hidden-file exclusion and makes artifact paths predictable. On Forgejo, the benchmark job uses `https://data.forgejo.org/forgejo/upload-artifact@v4`.
 - On GitHub pull requests, only the trusted `slow-code-agent-comment.yml` workflow posts the sticky comment. It runs on the default branch after the benchmark workflow completes, downloads the report artifact, resolves the PR number from the workflow run API, sanitizes report text, and creates or updates one comment. It never checks out or runs PR code. This follow-up workflow must be on the default branch before it can run.
-- On Forgejo, the benchmark job does not post pull request comments. Forgejo does not support `workflow_run`, and Forgejo Actions cannot download artifacts from another workflow run. Posting from the PR run would run PR workflow code, and a `pull_request_target` workflow cannot read the report without running untrusted PR code with a write token. The report stays in the job summary and log. For automatic trusted pull request comments, use the GitHub workflow or post the report manually.
+- On Forgejo, the benchmark job does not post pull request comments. Forgejo does not support `workflow_run`, and Forgejo Actions cannot download artifacts from another workflow run. Posting from the PR run would run PR workflow code, and a `pull_request_target` workflow cannot read the report without running untrusted PR code with a write token. The report stays in the job summary, log and the `slow-code-benchmark` artifact for that run. For automatic trusted pull request comments, use the GitHub workflow or post the report manually.
 - On GitHub, a separate `record` job with `contents: write` commits `.agent/state/hotspots.json` and `.agent/state/HOTSPOTS.md` on the default branch when they changed and the benchmark job passed. Forgejo commits them from the benchmark job on the default branch after the regression gate step passes.
 - A guard skips the commit if the current HEAD is already the tracking commit, so runners that trigger workflows for token-authored pushes do not loop.
 - On PRs the state is not committed. If branch protection blocks bot commits on the default branch, remove the commit step or allow the bot to bypass protection.
+
+### Download the benchmark artifact
+
+Both benchmark workflows upload an artifact named `slow-code-benchmark` when files are staged. After a successful tracker run, it contains the registry (`hotspots.json`), the Markdown report (`HOTSPOTS.md`) and the benchmark text log. Build/run logs found under `.agent/build/` are included whenever they exist, so an early doctor failure can still upload logs without a report.
+
+On GitHub:
+
+1. Open the repository **Actions** tab and select **Slow-code benchmark agent**.
+2. Open the workflow run.
+3. In the **Artifacts** section, click **slow-code-benchmark** to download the ZIP file.
+
+On Forgejo:
+
+1. Open the repository and select **Actions**.
+2. Open **Slow-code benchmark agent** and select the workflow run.
+3. In the **Artifacts** section of the run details page, download **slow-code-benchmark**.
+
+Forgejo expires artifacts after the instance retention period (90 days by default). Forgejo cannot download artifacts across workflow runs, so a later workflow run cannot use this artifact automatically. Download it from the run details page instead.
 
 ### Compact pull request comments
 
@@ -391,7 +423,7 @@ On Forgejo, the gate step runs before the tracking-data commit step, so a failed
 
 The gate does not run in the conversion job. You can run `bench.py gate` locally after `bench.py run` to test the setting. `bench.py gate` checks the latest run with the current settings in `.agent/config.json` and refreshes the regression list, hotspot IDs and gate result in the state and report. If you change the gate settings after a run, run `bench.py gate` again without a new benchmark to refresh the result. During a pull request run, the registry baseline is the previous run stored on the pull request branch; on a push or manual run, it is the previous run on the checked-out branch.
 
-On GitHub, the trusted comment workflow accepts a failed benchmark workflow run when the artifact is present, so the sticky comment still updates with the gate result. On Forgejo, the job summary step runs before the gate step, so the failure does not hide the report. On GitHub the report is also in the uploaded artifact; on Forgejo it is in the job summary and log.
+On GitHub, the trusted comment workflow accepts a failed benchmark workflow run when the artifact is present, so the sticky comment still updates with the gate result. On Forgejo, the job summary and artifact upload steps run before the gate step, so the failure does not hide the report. Both platforms also keep the report in the uploaded artifact.
 
 ### Conversion job (user request only)
 
@@ -414,7 +446,7 @@ The job then:
 
 1. Installs compilers, Rust, Python, Node and `@codebuff/sdk`.
 2. Runs `.agent/ci/convert.mjs`. It loads `.agent/agents/cpp-rust-benchmarker.ts`, sends the selected open hotspots and the repository, and lets the agent edit files and run commands. Exact selectors only accept open hotspots and must be converted exactly; extra or already converted/ignored IDs fail.
-3. Rejects agent-created commits and changes to `.agent` automation files, workflows, or `.agent/scripts/bench.py`. It saves a trusted copy of `bench.py` outside the repository before the agent starts and uses that copy for validation and marking. Changes to `.agent/config.json` are allowed only for wiring the build; state files are updated by the trusted tool.
+3. Rejects agent-created commits and changes to `.agent` automation files, workflows, `.agent/scripts/bench.py`, or other files under `.agent/`. It saves a trusted copy of `bench.py` outside the repository before the agent starts and uses that copy for validation and marking. It also snapshots `.agent/state/hotspots.json` and `.agent/state/HOTSPOTS.md` before the agent starts and restores them after the agent finishes, so the trusted benchmark and mark steps always start from the original registry. Changes to `.agent/config.json` are allowed only for wiring the build.
 4. Runs the trusted benchmark again. Every resolved target must build and run successfully, every baseline target name must still be present, and the converted hotspot's target must be active. A skipped or failed auto-discovered target fails the conversion.
 5. Requires at least one changed product/build file and at least one changed `.rs` file or `Cargo.toml`.
 6. Reads `.agent/out/converted.json` (written by the agent), requires a non-empty list of test commands, and runs every command. A failing command fails the conversion.
@@ -428,15 +460,17 @@ Optional environment overrides for `convert.mjs`: `FREEBUFF_MODEL` (model ID), `
 ### Platform notes and limits
 
 - **GitHub:** Pull requests opened with the built-in `GITHUB_TOKEN` do not start other `pull_request` or `push` workflows. The conversion job already runs the benchmark after conversion. If you need the normal PR checks to run too, use a GitHub App token or a PAT for the push/PR steps.
-- **Forgejo:** The conversion job uses `FORGEJO_API_URL` and `github.token`. The bundled runner creates the PR through the Forgejo REST API. The automatic token must have permission to push conversion branches and open PRs. If the workflows fail to start in your container image, confirm the runner can pull `node:24-bookworm` and `data.forgejo.org/actions/checkout@v7`.
-- **Fork PRs:** Fork code runs only in the benchmark job, which needs no secrets. On GitHub, the trusted comment workflow posts the table comment from the uploaded artifact and treats report text as untrusted data. On Forgejo, no pull request comment is posted because trusted cross-run commenting and cross-run artifacts are not supported; the report stays in the job summary and log.
+- **Forgejo:** The conversion job uses `FORGEJO_API_URL` and `github.token`. The bundled runner creates the PR through the Forgejo REST API. The automatic token must have permission to push conversion branches and open PRs. The checkouts set `persist-credentials: false`, and the tracking and conversion push steps supply the token only for that push. If the workflows fail to start in your container image, confirm the runner can pull `node:24-bookworm`, `data.forgejo.org/actions/checkout@v7` and `data.forgejo.org/forgejo/upload-artifact@v4`.
+- **Fork PRs:** Fork code runs only in the benchmark job, which needs no secrets. On GitHub, the trusted comment workflow posts the table comment from the uploaded artifact and treats report text as untrusted data. On Forgejo, no pull request comment is posted because trusted cross-run commenting and cross-run artifacts are not supported; the report stays in the job summary, log and the same-run artifact.
 - **Objective-C:** On Linux, install `gobjc` (`gobjc++` for `.mm`). `bench.py` adds `-std=gnu11` for `.m` files unless you set your own `-std=`. Apple frameworks and Cocoa are not available on Linux runners; targets that use them need a macOS runner with a working `gprof`, or a custom benchmark command.
 - **Cost:** Benchmark runs are deterministic scripts and cost nothing. AI tokens are used only when someone triggers a conversion.
 - **No automatic conversion from benchmarks:** A benchmark run never edits product code. Rust conversion happens only from an explicit request, through the manual conversion job or a user request to the agent.
 
 ## Run package tests
 
-From the package folder, run the Python tests:
+For a quick pre-use check before using the package on a real repository, run `./pre-use-check.sh`.
+
+From the package folder, run all Python tests:
 
 ```bash
 python3 -m unittest discover -s tests -p "test_*.py" -v
@@ -460,15 +494,15 @@ bash tests/test_demo_e2e.sh
 
 `tests/test_demo_e2e.sh` runs the demo end to end through setup, sample tests, benchmark tracking, report generation and the regression gate. It does not use an API key and removes its temporary repository. It needs `git`, Python 3, Node.js 22+, `gcc`, `g++` and `gprof`. It adds local wrappers when Objective-C support is missing and fake checks for `npm`, `rustc` and `cargo` when those tools are absent.
 
-Package CI runs these commands in `.github/workflows/package-tests.yml` on every push and pull request. It uses Python 3.12 and Node.js 22. `setup.sh` copies only the slow-code agent workflows into target repositories, not this package workflow.
+Package CI runs these commands in `.github/workflows/package-tests.yml` on every push and pull request, then runs `verify-demo.sh` for the full gate failure and restore check. It uses Python 3.12 and Node.js 22, and installs `gcc`, `g++`, `gobjc`, `gobjc++` and `binutils` so the Objective-C samples use a real compiler. `setup.sh` copies only the slow-code agent workflows into target repositories, not this package workflow.
 
 The Python, Node and setup tests do not need compilers, gprof, an API key, or outside network access. The comment test starts a local mock API server on `127.0.0.1`. The conversion tests need `git` and Python 3, use a fake local SDK, and run in temporary git repositories. The demo end-to-end test needs compilers and gprof as noted above, but still needs no API key or network access.
 
-- `tests/test_bench.py` covers new hotspot tracking, history and rank updates, regression details and the gate, mark status changes, and selector errors and exit codes.
-- `tests/test_workflows.py` parses the GitHub and Forgejo workflows and checks that the doctor check, tracker, report steps, regression gate and pull request comment steps stay in the right order.
-- `tests/test_comment_pr.mjs` covers creating and updating the sticky comment, compact mode with config, environment and command-line overrides, the hidden-row note, sanitizing untrusted report text, and the read-only token soft-fail path.
-- `tests/test_convert.mjs` covers conversion safeguards: protected agent and workflow files, the trusted `bench.py` copy, required test commands, and benchmark target checks.
-- `tests/test_setup.sh` covers fresh install, re-run data preservation, missing package files and `--check` tool failures with small fake tools in a temporary folder.
+- `tests/test_bench.py` covers new hotspot tracking, history and rank updates, regression details and the gate, mark status changes, doctor auto-target warnings and optional Objective-C compiler checks, and selector errors and exit codes.
+- `tests/test_workflows.py` parses the GitHub and Forgejo workflows and checks the exact step order, doctor and regression gate contracts, Forgejo artifact upload and comment limitation, checkout credentials, trusted comment steps, and job summary sanitization.
+- `tests/test_comment_pr.mjs` covers creating and updating the sticky comment, compact mode with config, environment and command-line overrides, the hidden-row note, sanitizing untrusted report text for comments and job summaries, and the read-only token soft-fail path.
+- `tests/test_convert.mjs` covers conversion safeguards: protected agent, workflow and state files, registry restore after agent edits, the trusted `bench.py` copy, required test commands, and benchmark target checks.
+- `tests/test_setup.sh` covers fresh install, re-run data preservation, missing package files, `--check` tool failures and the Objective-C compiler warning with small fake tools in a temporary folder.
 - `tests/test_demo_e2e.sh` runs the shipped demo through setup, sample tests, tracker, report and gate without an API key, and checks cleanup.
 
 The full local end-to-end check is `./setup.sh --self-check` (or `./verify-demo.sh`).

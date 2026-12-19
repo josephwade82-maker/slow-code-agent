@@ -646,7 +646,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except BenchError as exc:
         resolve_error = str(exc)
 
-    needed_langs = {"c", "cpp", "objc"}
+    needed_langs = {"c", "cpp"}
     for target in targets:
         if target.get("language"):
             needed_langs.add(str(target["language"]))
@@ -654,14 +654,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             lang = EXT_LANG.get(Path(raw).suffix.lower())
             if lang:
                 needed_langs.add(lang)
-    objcpp_required = "objcpp" in needed_langs
 
     section("Compilers")
     for lang in DOCTOR_LANGS:
         compiler = str(cfg["compilers"][lang])
-        required = lang != "objcpp" or objcpp_required
+        required = lang in needed_langs
         level = "fail" if required else "warn"
-        optional_note = "" if required else " (needed only for .mm sources)"
+        optional_note = ""
+        if not required:
+            suffix = ".m" if lang == "objc" else ".mm"
+            optional_note = f" (needed only for {suffix} sources)"
         path = shutil.which(compiler)
         if not path:
             hint = " (install gobjc)" if lang == "objc" else (" (install gobjc++)" if lang == "objcpp" else "")

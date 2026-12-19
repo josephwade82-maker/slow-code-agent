@@ -133,6 +133,10 @@ export class CodebuffClient {
     if (scenario === 'modify-workflow') {
       write('.github/workflows/slow-code-agent.yml', '# changed by fake agent\\n')
     }
+    if (scenario === 'modify-state') {
+      write('.agent/state/hotspots.json', '{"tampered": true}\\n')
+      write('.agent/state/HOTSPOTS.md', '# tampered report\\n')
+    }
 
     write('bench/bench_c.c', '/* converted by fake agent */\\n')
     write('bench/rust/lib.rs', 'pub fn converted() {}\\n')
@@ -348,6 +352,23 @@ test('rejects changes to protected workflow files', async (t) => {
     ['select'],
   )
   assertNotMarked(result, fixture)
+})
+
+test('restores registry state changed by the agent before validation', async (t) => {
+  const fixture = makeFixture(t)
+  const result = runConvert(fixture, {
+    env: { CONVERT_TEST_AGENT_SCENARIO: 'modify-state' },
+  })
+
+  assert.equal(result.code, 0, result.stdout + result.stderr)
+  assert.deepEqual(
+    result.log.map((entry) => entry.command),
+    ['select', 'run', 'mark'],
+  )
+  assert.equal(result.state.hotspots[0].status, 'converted')
+  assert.ok(result.state.hotspots[0].converted.note !== undefined)
+  assert.ok(!('tampered' in result.state))
+  assert.doesNotMatch(readFileSync(path.join(fixture.repo, '.agent/state/HOTSPOTS.md'), 'utf8'), /tampered/)
 })
 
 test('requires converted.json from the agent', async (t) => {

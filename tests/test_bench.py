@@ -312,11 +312,12 @@ class HotspotTrackingTests(unittest.TestCase):
 
 
 class DoctorTargetTests(unittest.TestCase):
-    def run_doctor(self, root, compile_error):
+    def run_doctor(self, root, compile_error, probe=None):
         fake_gprof = types.SimpleNamespace(returncode=0, stdout="GNU gprof 2.42\n", stderr="")
         stdout = io.StringIO()
+        probe = probe or mock.Mock(return_value=(True, ""))
         with (
-            mock.patch.object(bench, "probe_compiler", return_value=(True, "")),
+            mock.patch.object(bench, "probe_compiler", probe),
             mock.patch.object(bench.shutil, "which", side_effect=lambda name: f"/fake/{name}"),
             mock.patch.object(bench.subprocess, "run", return_value=fake_gprof),
             mock.patch.object(bench, "compile_target", side_effect=compile_error),
@@ -357,6 +358,48 @@ class DoctorTargetTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("[FAIL] target 'sample-bench' (c): build failed", output)
         self.assertNotIn("[auto]", output)
+        self.assertIn("Doctor found", output)
+
+    def test_c_only_target_does_not_require_objc_compiler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.make_repo(tmp, make_config())
+            code, output = self.run_doctor(
+                root,
+                lambda *args, **kwargs: (root / ".agent/build/bench/sample", ""),
+                probe=mock.Mock(
+                    side_effect=lambda compiler, lang: (
+                        lang not in ("objc", "objcpp"),
+                        "Objective-C compiler support is missing" if lang in ("objc", "objcpp") else "",
+                    )
+                ),
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("[warn] objc compiler", output)
+        self.assertIn("needed only for .m sources", output)
+        self.assertNotIn("[FAIL]", output)
+        self.assertIn("Doctor passed with", output)
+
+    def test_objc_target_still_requires_objc_compiler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = make_config(
+                targets=[{"name": "objc-bench", "sources": ["bench/sample.m"]}]
+            )
+            root = self.make_repo(tmp, cfg)
+            code, output = self.run_doctor(
+                root,
+                lambda *args, **kwargs: (root / ".agent/build/objc-bench/sample", ""),
+                probe=mock.Mock(
+                    side_effect=lambda compiler, lang: (
+                        lang not in ("objc", "objcpp"),
+                        "Objective-C compiler support is missing" if lang in ("objc", "objcpp") else "",
+                    )
+                ),
+            )
+
+        self.assertEqual(code, 1)
+        self.assertIn("[FAIL] objc compiler", output)
+        self.assertNotIn("needed only for .m sources", output)
         self.assertIn("Doctor found", output)
 
 
