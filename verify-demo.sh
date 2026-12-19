@@ -7,13 +7,17 @@ DEMO_DIR="$PACKAGE_DIR/demo"
 SETUP="$PACKAGE_DIR/setup.sh"
 PYTHON="${PYTHON:-python3}"
 KEEP=0
+# Keep Node test runs from leaving a compile cache in the caller's temp folder.
+export NODE_DISABLE_COMPILE_CACHE=1
 
 usage() {
   echo "Usage: ./verify-demo.sh [--keep]"
   echo "Copies demo/ into a temporary git repository and runs setup, doctor, tracker,"
-  echo "report, a real regression gate check, demo tests and package tests."
-  echo "The gate check restores the baseline after it verifies the failure."
-  echo "Use --keep to keep the temporary repository and failed gate snapshot for inspection."
+  echo "report, both regression gate modes, demo tests and package tests."
+  echo "The gate check verifies an enabled-gate pass, a controlled failure, and"
+  echo "tracking-only mode after it restores the baseline."
+  echo "The temporary repository is removed only when all checks pass."
+  echo "Failed runs keep it for inspection. Use --keep to keep it after a passing run too."
 }
 
 for arg in "$@"; do
@@ -45,12 +49,23 @@ if ! command -v git >/dev/null 2>&1; then
   echo "verify-demo.sh: git is not installed." >&2
   exit 1
 fi
+if ! git --version >/dev/null 2>&1; then
+  echo "verify-demo.sh: git cannot run." >&2
+  exit 1
+fi
 if ! command -v "$PYTHON" >/dev/null 2>&1; then
   echo "verify-demo.sh: $PYTHON is not installed." >&2
   exit 1
 fi
+if ! "$PYTHON" --version >/dev/null 2>&1; then
+  echo "verify-demo.sh: $PYTHON cannot run." >&2
+  exit 1
+fi
 
-TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/slow-code-verify.XXXXXX")"
+if ! TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/slow-code-verify.XXXXXX")"; then
+  echo "verify-demo.sh: cannot create a temporary folder in ${TMPDIR:-/tmp}." >&2
+  exit 1
+fi
 REPO="$TMP_ROOT/repo"
 BASELINE_DIR="$TMP_ROOT/baseline"
 BASELINE_ACTIVE=0
@@ -69,28 +84,40 @@ save_failed_snapshot() {
 
 restore_baseline() {
   if [ "$BASELINE_ACTIVE" -eq 1 ] && [ -d "$BASELINE_DIR" ] && [ -d "$REPO" ]; then
-    save_failed_snapshot
-    cp "$BASELINE_DIR/config.json" "$REPO/.agent/config.json"
-    cp "$BASELINE_DIR/bench_c.c" "$REPO/bench/bench_c.c"
-    cp "$BASELINE_DIR/hotspots.json" "$REPO/.agent/state/hotspots.json"
-    cp "$BASELINE_DIR/HOTSPOTS.md" "$REPO/.agent/state/HOTSPOTS.md"
+    save_failed_snapshot || true
+    local restore_failed=0
+    cp "$BASELINE_DIR/config.json" "$REPO/.agent/config.json" || restore_failed=1
+    cp "$BASELINE_DIR/bench_c.c" "$REPO/bench/bench_c.c" || restore_failed=1
+    cp "$BASELINE_DIR/hotspots.json" "$REPO/.agent/state/hotspots.json" || restore_failed=1
+    cp "$BASELINE_DIR/HOTSPOTS.md" "$REPO/.agent/state/HOTSPOTS.md" || restore_failed=1
     BASELINE_ACTIVE=0
+    if [ "$restore_failed" -ne 0 ]; then
+      echo "verify-demo.sh: warning: could not restore every baseline file." >&2
+    fi
   fi
 }
 
 cleanup() {
-  status=$?
+  local status=$?
+  set +e
   restore_baseline
   if [ "$KEEP" -eq 1 ] || [ "$status" -ne 0 ]; then
+    if [ "$status" -ne 0 ]; then
+      printf '\nverify-demo.sh: failed with exit code %s. Review the error above.\n' "$status" >&2
+    elif [ "$KEEP" -eq 1 ]; then
+      printf '\nverify-demo.sh: checks passed; keeping temporary files because --keep was used.\n' >&2
+    fi
     if [ -d "$REPO" ]; then
-      printf '\nTemporary repository kept at: %s\n' "$REPO" >&2
+      printf 'Temporary repository kept at: %s\n' "$REPO" >&2
     fi
     if [ -f "$TMP_ROOT/failed/HOTSPOTS.md" ]; then
       printf 'Failed gate report snapshot: %s\n' "$TMP_ROOT/failed/HOTSPOTS.md" >&2
     fi
     return 0
   fi
-  rm -rf "$TMP_ROOT"
+  if ! rm -rf "$TMP_ROOT"; then
+    printf 'verify-demo.sh: warning: could not remove temporary folder: %s\n' "$TMP_ROOT" >&2
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -132,7 +159,7 @@ for fn in slow_c slow_cpp slow_objc; do
 done
 (cd "$REPO" && "$PYTHON" .agent/scripts/bench.py list --repo-root .)
 
-step "6/7 Check regression gate failure and restore the baseline"
+step "6/7 Check both regression gate modes and restore the baseline"
 mkdir -p "$BASELINE_DIR"
 cp "$REPO/.agent/config.json" "$BASELINE_DIR/config.json"
 cp "$REPO/bench/bench_c.c" "$BASELINE_DIR/bench_c.c"
@@ -140,7 +167,7 @@ cp "$REPO/.agent/state/hotspots.json" "$BASELINE_DIR/hotspots.json"
 cp "$REPO/.agent/state/HOTSPOTS.md" "$BASELINE_DIR/HOTSPOTS.md"
 BASELINE_ACTIVE=1
 
-# Turn the gate on and make slow_c do three times the work.
+# Turn the gate on and check that the clean baseline passes in enabled mode.
 "$PYTHON" - "$REPO/.agent/config.json" <<'PY'
 import json
 import sys
@@ -154,6 +181,39 @@ with open(path, "w", encoding="utf-8") as handle:
     handle.write("\n")
 PY
 
+set +e
+enabled_gate_output="$(cd "$REPO" && "$PYTHON" .agent/scripts/bench.py gate --repo-root . 2>&1)"
+enabled_gate_status=$?
+set -e
+printf '%s\n' "$enabled_gate_output"
+if [ "$enabled_gate_status" -ne 0 ]; then
+  echo "verify-demo.sh: enabled regression gate should exit 0 on the baseline, got $enabled_gate_status" >&2
+  exit 1
+fi
+case "$enabled_gate_output" in
+  *"bench.py gate: passed."*"No tracked hotspot regressed"*) ;;
+  *)
+    echo "verify-demo.sh: enabled regression gate did not report a clean pass" >&2
+    exit 1
+    ;;
+esac
+"$PYTHON" - "$REPO/.agent/state/hotspots.json" "$REPORT" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+state = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+report = Path(sys.argv[2]).read_text(encoding="utf-8")
+gate = (state.get("last_run") or {}).get("regression_gate") or {}
+if not gate.get("enabled") or gate.get("failed") or gate.get("regressions"):
+    raise SystemExit("clean baseline is not recorded as an enabled gate pass")
+for expected in ("## Regression gate", "**PASSED**"):
+    if expected not in report:
+        raise SystemExit(f"passing regression report is missing: {expected}")
+PY
+echo "Regression gate passed in enabled mode on the clean baseline."
+
+# Make slow_c do three times the work to create a controlled regression.
 "$PYTHON" - "$REPO/bench/bench_c.c" <<'PY'
 import sys
 from pathlib import Path

@@ -17,6 +17,7 @@
  *   META_FILE         JSON file with {"pr_number": N}; used when PR_NUMBER is absent
  *   REPORT            path to HOTSPOTS.md (default .agent/state/HOTSPOTS.md); or --report
  *   RUN_URL           optional link to the benchmark workflow run
+ *   MISSING_REPORT    true/1/yes or --missing-report: replace the comment with a no-fresh-report note
  *   SOFT_FAIL         true/1/yes: turn 401/403/404 into a warning (for read-only fork tokens)
  *   CONFIG            config file for comment settings (default .agent/config.json); or --config
  *   COMMENT_MODE      full (default) or compact; or --mode. Config: pr_comment_mode
@@ -188,6 +189,29 @@ function buildCompactParts(primary, topN) {
   return parts
 }
 
+function buildFooter(runUrl) {
+  let footer = '_Updated automatically by the benchmark job.'
+  const url = String(runUrl || '').trim()
+  if (/^https?:\/\//i.test(url)) {
+    footer += ` [View workflow run](${url}).`
+  }
+  footer += ' Full report: `.agent/state/HOTSPOTS.md`._'
+  return footer
+}
+
+function buildMissingReportBody(runUrl) {
+  return [
+    MARKER,
+    '## Slow-code hotspots',
+    '',
+    '_No fresh benchmark report was produced for this run. The previous hotspot table was replaced so it does not look current._',
+    '',
+    '---',
+    '',
+    buildFooter(runUrl),
+  ].join('\n').trim() + '\n'
+}
+
 function buildCommentBody(report, runUrl, settings = {}) {
   const mode = settings.mode === 'compact' ? 'compact' : 'full'
   const topN = Number.isInteger(settings.topN) && settings.topN > 0 ? settings.topN : 10
@@ -233,13 +257,7 @@ function buildCommentBody(report, runUrl, settings = {}) {
     parts.push(notes.lines.join('\n').trim(), '')
   }
 
-  let footer = '_Updated automatically by the benchmark job.'
-  const url = String(runUrl || '').trim()
-  if (/^https?:\/\//i.test(url)) {
-    footer += ` [View workflow run](${url}).`
-  }
-  footer += ' Full report: `.agent/state/HOTSPOTS.md`._'
-  parts.push('---', '', footer)
+  parts.push('---', '', buildFooter(runUrl))
 
   let body = parts.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n'
   if (body.length > MAX_COMMENT_LENGTH) {
@@ -331,6 +349,8 @@ async function main() {
     fail('--provider must be github or forgejo.')
   }
   const softFail = envFlag(args['soft-fail'] === true ? 'true' : args['soft-fail']) || envFlag(process.env.SOFT_FAIL)
+  const missingReport =
+    args['missing-report'] === true || envFlag(process.env.MISSING_REPORT)
   const token = process.env.TOKEN || process.env.GITHUB_TOKEN || process.env.FORGEJO_TOKEN || ''
 
   let api
@@ -339,13 +359,18 @@ async function main() {
   try {
     api = resolveApi(provider, token)
     prNumber = resolvePullRequest(args)
-    const reportPath = path.resolve(String(args.report || process.env.REPORT || '.agent/state/HOTSPOTS.md'))
-    if (!existsSync(reportPath)) {
-      throw new CommentError(`Hotspot report not found: ${reportPath}`)
+    const runUrl = args['run-url'] || process.env.RUN_URL
+    if (missingReport) {
+      body = buildMissingReportBody(runUrl)
+    } else {
+      const reportPath = path.resolve(String(args.report || process.env.REPORT || '.agent/state/HOTSPOTS.md'))
+      if (!existsSync(reportPath)) {
+        throw new CommentError(`Hotspot report not found: ${reportPath}`)
+      }
+      const report = readFileSync(reportPath, 'utf8')
+      const settings = loadCommentSettings(args)
+      body = buildCommentBody(report, runUrl, settings)
     }
-    const report = readFileSync(reportPath, 'utf8')
-    const settings = loadCommentSettings(args)
-    body = buildCommentBody(report, args['run-url'] || process.env.RUN_URL, settings)
   } catch (error) {
     if (error instanceof CommentError) fail(error.message)
     throw error

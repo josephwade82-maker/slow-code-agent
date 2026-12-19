@@ -51,6 +51,13 @@ if log_path:
 state_path = root / ".agent/state/hotspots.json"
 state = json.loads(state_path.read_text(encoding="utf-8"))
 
+if command == "run":
+    mutate = os.environ.get("CONVERT_TEST_BENCH_MUTATE")
+    if mutate == "protected":
+        (root / ".agent/scripts/bench.py").write_text("# changed by verification benchmark\\n", encoding="utf-8")
+    elif mutate == "config":
+        (root / ".agent/config.json").write_text('{"pr_comment_mode": "compact"}\\n', encoding="utf-8")
+
 if command == "select":
     request = arg_value("--request") or ""
     run_id = (state.get("last_run") or {}).get("id")
@@ -137,6 +144,9 @@ export class CodebuffClient {
       write('.agent/state/hotspots.json', '{"tampered": true}\\n')
       write('.agent/state/HOTSPOTS.md', '# tampered report\\n')
     }
+    if (scenario === 'modify-config' && process.env.CONVERT_TEST_AGENT_CONFIG) {
+      write('.agent/config.json', process.env.CONVERT_TEST_AGENT_CONFIG)
+    }
 
     write('bench/bench_c.c', '/* converted by fake agent */\\n')
     write('bench/rust/lib.rs', 'pub fn converted() {}\\n')
@@ -177,6 +187,17 @@ if [ "\${CONVERT_TEST_TESTS_FAIL:-0}" = "1" ]; then
   echo "simulated test failure" >&2
   exit 1
 fi
+if [ "\${CONVERT_TEST_EXPECT_NO_SECRETS:-0}" = "1" ]; then
+  for name in CODEBUFF_API_KEY FREEBUFF_API_KEY GITHUB_TOKEN FORGEJO_TOKEN GH_TOKEN; do
+    if [ -n "$(printenv "$name")" ]; then
+      echo "secret leaked to test command: $name" >&2
+      exit 1
+    fi
+  done
+fi
+if [ "\${CONVERT_TEST_MUTATE_AFTER_BENCH:-0}" = "1" ]; then
+  echo "/* changed after benchmark */" >> bench/bench_c.c
+fi
 echo "tests passed"
 `
 
@@ -190,7 +211,7 @@ function git(repo, args) {
   execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
 }
 
-function makeFixture(t, { baselineTargets = [{ name: 'bench', status: 'ok' }] } = {}) {
+function makeFixture(t, { baselineTargets = [{ name: 'bench', status: 'ok' }], config = null } = {}) {
   const work = mkdtempSync(path.join(tmpdir(), 'convert-test-'))
   t.after(() => rmSync(work, { recursive: true, force: true }))
   const repo = path.resolve(work, 'repo')
@@ -236,6 +257,7 @@ function makeFixture(t, { baselineTargets = [{ name: 'bench', status: 'ok' }] } 
   write(repo, '.agent/state/hotspots.json', JSON.stringify(state, null, 2) + '\n')
   write(repo, '.agent/state/HOTSPOTS.md', '# Slow-code hotspots\n')
   write(repo, '.agent/.gitignore', 'build/\nout/\nnode_modules/\n')
+  if (config !== null) write(repo, '.agent/config.json', JSON.stringify(config, null, 2) + '\n')
   write(repo, '.agent/scripts/bench.py', BENCH_STUB)
   mkdirSync(path.join(repo, '.agent/ci'), { recursive: true })
   copyFileSync(CONVERT_SRC, path.join(repo, '.agent/ci/convert.mjs'))
@@ -265,10 +287,13 @@ function makeFixture(t, { baselineTargets = [{ name: 'bench', status: 'ok' }] } 
   }
 }
 
-function runConvert(fixture, { env = {} } = {}) {
+function runConvert(fixture, { env = {}, request = 'slow_c', local = false } = {}) {
+  const args = local
+    ? ['.agent/ci/convert.mjs', '--request', request, '--repo-root', '.']
+    : [fixture.convertPath, '--repo-root', fixture.repo, '--request', request]
   const result = spawnSync(
     process.execPath,
-    [fixture.convertPath, '--repo-root', fixture.repo, '--request', 'slow_c'],
+    args,
     {
       cwd: fixture.repo,
       env: {
@@ -302,6 +327,70 @@ function assertNotMarked(result, fixture) {
   assert.ok(!existsSync(path.join(fixture.repo, '.agent/out/convert-summary.md')))
 }
 
+test('local top request works with FREEBUFF_API_KEY and no CI environment', async (t) => {
+  const fixture = makeFixture(t)
+  const result = runConvert(fixture, {
+    local: true,
+    request: 'top',
+    env: {
+      CODEBUFF_API_KEY: '',
+      FREEBUFF_API_KEY: 'local-test-key',
+      CONVERT_REQUEST: '',
+      GITHUB_ACTIONS: '',
+      GITHUB_TOKEN: '',
+      FORGEJO_TOKEN: '',
+      GH_TOKEN: '',
+    },
+  })
+
+  assert.equal(result.code, 0, result.stdout + result.stderr)
+  assert.match(result.stdout, /request resolved to #1 abc123def456 slow_c/)
+  assert.match(result.stdout, new RegExp(`verified and marked converted: ${HOTSPOT_ID}`))
+  assert.deepEqual(
+    result.log.map((entry) => entry.command),
+    ['select', 'run', 'mark'],
+  )
+  assert.equal(result.log[0].argv[result.log[0].argv.indexOf('--request') + 1], 'top')
+  assert.equal(result.state.hotspots[0].status, 'converted')
+  const summary = readFileSync(path.join(fixture.repo, '.agent/out/convert-summary.md'), 'utf8')
+  assert.match(summary, /- Request: top/)
+  assert.match(summary, /tests\/run_tests\.sh/)
+})
+
+test('local natural-language request lets the agent choose an open hotspot', async (t) => {
+  const fixture = makeFixture(t)
+  const request = 'convert the slowest function to Rust'
+  const result = runConvert(fixture, { local: true, request })
+
+  assert.equal(result.code, 0, result.stdout + result.stderr)
+  assert.match(result.stdout, /natural-language request; the agent will choose from the open hotspots/)
+  assert.match(result.stdout, new RegExp(`verified and marked converted: ${HOTSPOT_ID}`))
+  assert.deepEqual(
+    result.log.map((entry) => entry.command),
+    ['select', 'run', 'mark'],
+  )
+  assert.equal(result.log[0].argv[result.log[0].argv.indexOf('--request') + 1], request)
+  assert.equal(result.state.hotspots[0].status, 'converted')
+})
+
+test('local request fails before work when the API key is missing', async (t) => {
+  const fixture = makeFixture(t)
+  const result = runConvert(fixture, {
+    local: true,
+    request: 'top',
+    env: {
+      CODEBUFF_API_KEY: '',
+      FREEBUFF_API_KEY: '',
+    },
+  })
+
+  assert.notEqual(result.code, 0, result.stdout)
+  assert.match(result.stderr, /Missing API key/)
+  assert.deepEqual(result.log, [])
+  assertNotMarked(result, fixture)
+  assert.ok(!existsSync(path.join(fixture.repo, '.agent/out')))
+})
+
 test('successful conversion uses trusted bench.py copies outside the repository', async (t) => {
   const fixture = makeFixture(t)
   const result = runConvert(fixture)
@@ -320,6 +409,140 @@ test('successful conversion uses trusted bench.py copies outside the repository'
     assert.notEqual(entry.script, fixture.benchPath)
   }
   assert.equal(result.state.hotspots[0].status, 'converted')
+})
+
+test('rejects protected agent files changed by the verification benchmark', async (t) => {
+  const fixture = makeFixture(t)
+  const result = runConvert(fixture, {
+    env: { CONVERT_TEST_BENCH_MUTATE: 'protected' },
+  })
+
+  assert.notEqual(result.code, 0, result.stdout)
+  assert.match(result.stderr, /verification benchmark changed agent or workflow files/)
+  assert.match(result.stderr, /\.agent\/scripts\/bench\.py/)
+  assertNotMarked(result, fixture)
+})
+
+test('rejects config changes made by the verification benchmark', async (t) => {
+  const fixture = makeFixture(t)
+  const result = runConvert(fixture, {
+    env: { CONVERT_TEST_BENCH_MUTATE: 'config' },
+  })
+
+  assert.notEqual(result.code, 0, result.stdout)
+  assert.match(result.stderr, /changed \.agent\/config\.json setting 'pr_comment_mode'/)
+  assertNotMarked(result, fixture)
+})
+
+test('allows auto-discovered targets to become explicit targets with build wiring', async (t) => {
+  const fixture = makeFixture(t, {
+    baselineTargets: [
+      {
+        name: 'bench',
+        status: 'ok',
+        auto: true,
+        language: 'c',
+        sources: ['bench/bench_c.c'],
+        runs: 1,
+      },
+    ],
+  })
+  const result = runConvert(fixture, {
+    env: {
+      CONVERT_TEST_AGENT_SCENARIO: 'modify-config',
+      CONVERT_TEST_AGENT_CONFIG: JSON.stringify({
+        targets: [
+          {
+            name: 'bench',
+            language: 'c',
+            sources: ['bench/bench_c.c'],
+            runs: 1,
+            build: 'cargo build --release',
+            binary: '.agent/build/bench/bench',
+          },
+        ],
+      }),
+    },
+  })
+
+  assert.equal(result.code, 0, result.stdout + result.stderr)
+  assert.deepEqual(
+    result.log.map((entry) => entry.command),
+    ['select', 'run', 'mark'],
+  )
+  assert.equal(result.state.hotspots[0].status, 'converted')
+})
+
+test('rejects renamed auto-discovered targets during conversion', async (t) => {
+  const fixture = makeFixture(t, {
+    baselineTargets: [
+      {
+        name: 'bench',
+        status: 'ok',
+        auto: true,
+        language: 'c',
+        sources: ['bench/bench_c.c'],
+        runs: 1,
+      },
+    ],
+  })
+  const result = runConvert(fixture, {
+    env: {
+      CONVERT_TEST_AGENT_SCENARIO: 'modify-config',
+      CONVERT_TEST_AGENT_CONFIG: JSON.stringify({
+        targets: [
+          {
+            name: 'renamed-bench',
+            language: 'c',
+            sources: ['bench/bench_c.c'],
+            runs: 1,
+            build: 'cargo build --release',
+            binary: '.agent/build/bench/bench',
+          },
+        ],
+      }),
+    },
+  })
+
+  assert.notEqual(result.code, 0, result.stdout)
+  assert.match(result.stderr, /added or renamed target 'renamed-bench'/)
+  assertNotMarked(result, fixture)
+})
+
+test('rejects workload changes when auto-discovered targets become explicit', async (t) => {
+  const fixture = makeFixture(t, {
+    baselineTargets: [
+      {
+        name: 'bench',
+        status: 'ok',
+        auto: true,
+        language: 'c',
+        sources: ['bench/bench_c.c'],
+        runs: 1,
+      },
+    ],
+  })
+  const result = runConvert(fixture, {
+    env: {
+      CONVERT_TEST_AGENT_SCENARIO: 'modify-config',
+      CONVERT_TEST_AGENT_CONFIG: JSON.stringify({
+        targets: [
+          {
+            name: 'bench',
+            language: 'c',
+            sources: ['bench/bench_c.c'],
+            runs: 9,
+            build: 'cargo build --release',
+            binary: '.agent/build/bench/bench',
+          },
+        ],
+      }),
+    },
+  })
+
+  assert.notEqual(result.code, 0, result.stdout)
+  assert.match(result.stderr, /changed target 'bench' runs/)
+  assertNotMarked(result, fixture)
 })
 
 test('rejects changes to protected agent scripts', async (t) => {
@@ -369,6 +592,25 @@ test('restores registry state changed by the agent before validation', async (t)
   assert.ok(result.state.hotspots[0].converted.note !== undefined)
   assert.ok(!('tampered' in result.state))
   assert.doesNotMatch(readFileSync(path.join(fixture.repo, '.agent/state/HOTSPOTS.md'), 'utf8'), /tampered/)
+})
+
+test('rejects converted.json with a hotspot that was not selected', async (t) => {
+  const fixture = makeFixture(t)
+  const result = runConvert(fixture, {
+    env: {
+      CONVERT_TEST_CONVERTED_JSON: JSON.stringify({
+        hotspot_ids: ['ffffffffffff'],
+        summary: 'wrong hotspot',
+        tests: ['sh tests/run_tests.sh'],
+      }),
+    },
+  })
+
+  assert.notEqual(result.code, 0, result.stdout)
+  assert.match(result.stderr, /hotspot IDs that were not selected or are not open/)
+  assert.match(result.stderr, /ffffffffffff/)
+  assert.ok(result.log.some((entry) => entry.command === 'run'))
+  assertNotMarked(result, fixture)
 })
 
 test('requires converted.json from the agent', async (t) => {
@@ -459,5 +701,89 @@ test('rejects a converted hotspot whose target did not run successfully', async 
   assert.notEqual(result.code, 0, result.stdout)
   assert.match(result.stderr, /did not run successfully in the verification benchmark: bench/)
   assert.ok(result.log.some((entry) => entry.command === 'run'))
+  assertNotMarked(result, fixture)
+})
+
+test('strips conversion secrets from agent test commands', async (t) => {
+  const fixture = makeFixture(t)
+  const result = runConvert(fixture, {
+    env: {
+      GITHUB_TOKEN: 'secret-github-token',
+      FORGEJO_TOKEN: 'secret-forgejo-token',
+      CONVERT_TEST_EXPECT_NO_SECRETS: '1',
+    },
+  })
+
+  assert.equal(result.code, 0, result.stdout + result.stderr)
+  assert.match(result.stdout, /test command passed: sh tests\/run_tests\.sh/)
+  assert.equal(result.state.hotspots[0].status, 'converted')
+})
+
+test('rejects changes to the benchmark workload in config.json', async (t) => {
+  const fixture = makeFixture(t, {
+    config: {
+      targets: [{ name: 'bench', sources: ['bench/bench_c.c'], run: './bench' }],
+    },
+  })
+  const result = runConvert(fixture, {
+    env: {
+      CONVERT_TEST_AGENT_SCENARIO: 'modify-config',
+      CONVERT_TEST_AGENT_CONFIG: JSON.stringify({
+        targets: [{ name: 'bench', sources: ['bench/bench_c.c'], run: 'true' }],
+      }),
+    },
+  })
+
+  assert.notEqual(result.code, 0, result.stdout)
+  assert.match(result.stderr, /changed target 'bench' setting 'run'/)
+  assert.match(result.stderr, /No hotspots were marked converted/)
+  assert.deepEqual(
+    result.log.map((entry) => entry.command),
+    ['select'],
+  )
+  assertNotMarked(result, fixture)
+})
+
+test('allows config changes that only wire the target build', async (t) => {
+  const fixture = makeFixture(t, {
+    config: {
+      targets: [{ name: 'bench', sources: ['bench/bench_c.c'], run: './bench' }],
+    },
+  })
+  const result = runConvert(fixture, {
+    env: {
+      CONVERT_TEST_AGENT_SCENARIO: 'modify-config',
+      CONVERT_TEST_AGENT_CONFIG: JSON.stringify({
+        targets: [
+          {
+            name: 'bench',
+            sources: ['bench/bench_c.c'],
+            build: 'cargo build --release',
+            binary: '.agent/build/bench/bench',
+            run: './bench',
+          },
+        ],
+      }),
+    },
+  })
+
+  assert.equal(result.code, 0, result.stdout + result.stderr)
+  assert.deepEqual(
+    result.log.map((entry) => entry.command),
+    ['select', 'run', 'mark'],
+  )
+  assert.equal(result.state.hotspots[0].status, 'converted')
+})
+
+test('rejects repository files changed by test commands after the benchmark', async (t) => {
+  const fixture = makeFixture(t)
+  const result = runConvert(fixture, {
+    env: { CONVERT_TEST_MUTATE_AFTER_BENCH: '1' },
+  })
+
+  assert.notEqual(result.code, 0, result.stdout)
+  assert.match(result.stderr, /changed repository files after the verification benchmark/)
+  assert.match(result.stderr, /bench\/bench_c\.c/)
+  assert.match(result.stderr, /No hotspots were marked converted/)
   assertNotMarked(result, fixture)
 })

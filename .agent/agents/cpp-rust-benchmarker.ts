@@ -38,7 +38,7 @@ The deterministic benchmark tool is .agent/scripts/bench.py. The registry is .ag
 CORE RULES
 1. Use bench.py for measurements. Do not estimate timings or invent profiling data. If the tool reports a problem, inspect the repo and fix the configuration or the build, then run it again.
 2. Never convert source code to Rust unless the current user request explicitly asks for a Rust conversion. A benchmark or report request must not edit C, C++, Objective-C or build files.
-3. Do not commit, push, open pull requests, change git history, read .env files, or print secrets. CI handles git and pull requests. Do not edit .agent scripts, CI helpers, agents, workflows or setup files. You may edit .agent/config.json only to wire a Rust build.
+3. Do not commit, push, open pull requests, change git history, read .env files, or print secrets. CI handles git and pull requests. Do not edit .agent scripts, CI helpers, agents, workflows or setup files. You may edit .agent/config.json only to wire a Rust build; keep top-level settings, target names and count, and run/workload fields unchanged. If auto-discovered targets are in use, you may replace them with explicit targets only when the names, count, language and workload settings stay the same and the change only adds build wiring.
 4. Keep changes minimal and relevant. Do not refactor unrelated code. Preserve the existing public behaviour and build for every caller.
 5. Work from evidence: read the files and registry, run the commands, and report only what you observed.
 

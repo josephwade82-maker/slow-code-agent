@@ -9,20 +9,44 @@
  */
 
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   appendFileSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
+import { isDeepStrictEqual } from 'node:util'
 import { CodebuffClient, loadLocalAgents } from '@codebuff/sdk'
+
+const SENSITIVE_ENV_KEYS = [
+  'CODEBUFF_API_KEY',
+  'FREEBUFF_API_KEY',
+  'GITHUB_TOKEN',
+  'FORGEJO_TOKEN',
+  'GH_TOKEN',
+  'ACTIONS_RUNTIME_TOKEN',
+  'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+  'ACTIONS_ID_TOKEN_REQUEST_URL',
+]
+const BUILD_WIRING_TARGET_KEYS = new Set([
+  'sources',
+  'build',
+  'binary',
+  'compiler',
+  'cflags',
+  'ldflags',
+  'include_dirs',
+])
 
 let trustedTempDir = ''
 process.on('exit', () => {
@@ -69,6 +93,174 @@ function runCapture(command, args, cwd, extraEnv = {}) {
   return result
 }
 
+function untrustedEnv() {
+  const env = { ...process.env }
+  for (const key of SENSITIVE_ENV_KEYS) delete env[key]
+  return env
+}
+
+function snapshotRepoFiles(root) {
+  const listed = runCapture('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], root)
+  if (listed.error) fail(`git ls-files failed: ${listed.error.message}`)
+  if (listed.status !== 0) fail(`git ls-files failed:\n${commandError(listed)}`)
+  const snapshot = new Map()
+  for (const file of listed.stdout.split('\0').filter(Boolean)) {
+    const full = path.join(root, file)
+    try {
+      const stat = lstatSync(full)
+      if (stat.isSymbolicLink()) {
+        snapshot.set(file, `link:${readlinkSync(full)}`)
+      } else if (stat.isFile()) {
+        snapshot.set(file, `sha256:${createHash('sha256').update(readFileSync(full)).digest('hex')}`)
+      }
+    } catch {
+      snapshot.set(file, 'missing')
+    }
+  }
+  return snapshot
+}
+
+function snapshotChanges(before, after) {
+  const changed = []
+  for (const file of new Set([...before.keys(), ...after.keys()])) {
+    if (before.get(file) !== after.get(file)) changed.push(file)
+  }
+  return changed.sort()
+}
+
+function validateConfigBoundary(baselineRaw, configPath, baselineRunTargets) {
+  let baseline = {}
+  if (baselineRaw !== null) {
+    try {
+      baseline = JSON.parse(baselineRaw)
+    } catch (error) {
+      fail(`Cannot read baseline .agent/config.json: ${error.message}`)
+    }
+  }
+  let current = {}
+  if (existsSync(configPath)) {
+    try {
+      current = JSON.parse(readFileSync(configPath, 'utf8'))
+    } catch (error) {
+      fail(`The agent left .agent/config.json with invalid JSON: ${error.message}`)
+    }
+  }
+  if (!baseline || typeof baseline !== 'object' || Array.isArray(baseline)) {
+    fail('The baseline .agent/config.json must contain a JSON object.')
+  }
+  if (!current || typeof current !== 'object' || Array.isArray(current)) {
+    fail('The agent changed .agent/config.json so its top-level value is not an object.')
+  }
+  for (const key of new Set([...Object.keys(baseline), ...Object.keys(current)])) {
+    if (key === 'targets') continue
+    if (!isDeepStrictEqual(baseline[key], current[key])) {
+      fail(
+        `The agent changed .agent/config.json setting '${key}'. Only target build wiring may change ` +
+          'during a conversion. No hotspots were marked converted.',
+      )
+    }
+  }
+  const baselineTargets = Array.isArray(baseline.targets) ? baseline.targets : []
+  const currentTargets = Array.isArray(current.targets) ? current.targets : []
+  if (baselineTargets.length === 0) {
+    if (currentTargets.length === 0) return
+    const baselineAutoTargets = (Array.isArray(baselineRunTargets) ? baselineRunTargets : []).filter(
+      (target) =>
+        target && typeof target === 'object' && target.auto === true && typeof target.name === 'string',
+    )
+    if (baselineAutoTargets.length === 0) {
+      fail(
+        'The agent added explicit targets to .agent/config.json during a conversion, but the ' +
+          'baseline run has no auto-discovered target details to compare. Configure explicit ' +
+          'targets before conversion. No hotspots were marked converted.',
+      )
+    }
+    if (currentTargets.length !== baselineAutoTargets.length) {
+      fail(
+        'The agent added or removed targets in .agent/config.json during a conversion. ' +
+          'Auto-discovered targets may become explicit targets only with the same names and ' +
+          'count. No hotspots were marked converted.',
+      )
+    }
+    const autoByName = new Map(baselineAutoTargets.map((target) => [target.name, target]))
+    const seen = new Set()
+    for (const currentTarget of currentTargets) {
+      if (!currentTarget || typeof currentTarget !== 'object' || Array.isArray(currentTarget)) {
+        fail('Targets in .agent/config.json must remain objects. No hotspots were marked converted.')
+      }
+      const name = currentTarget.name
+      const baselineTarget = typeof name === 'string' ? autoByName.get(name) : undefined
+      if (!baselineTarget) {
+        fail(
+          `The agent added or renamed target '${String(name ?? '')}' in .agent/config.json during ` +
+            'a conversion. Auto-discovered targets may become explicit targets only with the same ' +
+            'names. No hotspots were marked converted.',
+        )
+      }
+      if (seen.has(name)) {
+        fail(`The agent duplicated target '${name}' in .agent/config.json during a conversion.`)
+      }
+      seen.add(name)
+      for (const key of Object.keys(currentTarget)) {
+        if (key === 'name' || key === 'language' || key === 'runs' || BUILD_WIRING_TARGET_KEYS.has(key)) {
+          continue
+        }
+        fail(
+          `The agent added target '${name}' setting '${key}' in .agent/config.json. Keep the ` +
+            'same run and workload fields; only sources, build, binary, compiler, cflags, ldflags ' +
+            'and include_dirs may change to wire the build. No hotspots were marked converted.',
+        )
+      }
+      if (currentTarget.language !== undefined && currentTarget.language !== baselineTarget.language) {
+        fail(
+          `The agent changed target '${name}' language in .agent/config.json. Keep the same ` +
+            'language when an auto-discovered target becomes explicit. No hotspots were marked converted.',
+        )
+      }
+      if (
+        currentTarget.runs !== undefined &&
+        (baselineTarget.runs === undefined || !isDeepStrictEqual(currentTarget.runs, baselineTarget.runs))
+      ) {
+        fail(
+          `The agent changed target '${name}' runs in .agent/config.json. Keep the same workload ` +
+            'when an auto-discovered target becomes explicit. No hotspots were marked converted.',
+        )
+      }
+    }
+    return
+  }
+  if (currentTargets.length !== baselineTargets.length) {
+    fail(
+      'The agent added or removed targets in .agent/config.json. Target names and count must stay ' +
+        'the same during a conversion. No hotspots were marked converted.',
+    )
+  }
+  for (let index = 0; index < baselineTargets.length; index += 1) {
+    const baselineTarget = baselineTargets[index]
+    const currentTarget = currentTargets[index]
+    if (
+      !baselineTarget ||
+      typeof baselineTarget !== 'object' ||
+      Array.isArray(baselineTarget) ||
+      !currentTarget ||
+      typeof currentTarget !== 'object' ||
+      Array.isArray(currentTarget)
+    ) {
+      fail(`Target ${index + 1} in .agent/config.json must remain an object. No hotspots were marked converted.`)
+    }
+    for (const key of new Set([...Object.keys(baselineTarget), ...Object.keys(currentTarget)])) {
+      if (BUILD_WIRING_TARGET_KEYS.has(key)) continue
+      if (!isDeepStrictEqual(baselineTarget[key], currentTarget[key])) {
+        fail(
+          `The agent changed target '${baselineTarget.name || index + 1}' setting '${key}' in ` +
+            '.agent/config.json. Only sources, build, binary, compiler, cflags, ldflags and include_dirs ' +
+            'may change to wire the build. No hotspots were marked converted.',
+        )
+      }
+    }
+  }
+}
+
 function commandError(result) {
   if (result.error) return result.error.message
   return (result.stderr || result.stdout || '').trim()
@@ -106,7 +298,7 @@ function runTestCommands(commands, root) {
     const result = spawnSync(command, {
       cwd: root,
       shell: true,
-      env: process.env,
+      env: untrustedEnv(),
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
       timeout: 30 * 60 * 1000,
@@ -222,6 +414,8 @@ async function main() {
 
   const agentDir = path.join(root, '.agent')
   const benchScript = path.join(agentDir, 'scripts', 'bench.py')
+  const configPath = path.join(agentDir, 'config.json')
+  const baselineConfig = existsSync(configPath) ? readFileSync(configPath, 'utf8') : null
   const statePath = path.join(agentDir, 'state', 'hotspots.json')
   const reportPath = path.join(agentDir, 'state', 'HOTSPOTS.md')
   const outDir = path.join(agentDir, 'out')
@@ -405,7 +599,7 @@ INSTRUCTIONS FOR THIS RUN
 6. On verified success, write .agent/out/converted.json with this exact shape:
    {"hotspot_ids": ["<id>"], "summary": "one paragraph", "tests": ["command that passed"], "benchmark": "short before/after result"}
    List only the selected open hotspot IDs that were converted and verified. Include at least one real test command in "tests"; CI runs every command again and fails if any command fails or the list is empty. Do not write other files under .agent/out.
-7. Do not edit .agent scripts, CI helpers, agents, workflows, setup files, or .agent/state manually. You may update .agent/config.json only to wire the Rust build. Do not commit, push, open a pull request, or touch secrets. The CI workflow does that after your run.
+7. Do not edit .agent scripts, CI helpers, agents, workflows, setup files, or .agent/state manually. You may update .agent/config.json only to wire the Rust build: keep top-level settings, target names and count, and run/workload fields unchanged. If the baseline used auto-discovered targets, you may replace them with explicit targets only when the names, count, language and workload settings stay the same and the change only adds build wiring. Do not commit, push, open a pull request, or touch secrets. The CI workflow does that after your run.
 
 Finish with a short report of what changed, tests and benchmark results, and any remaining risk.`
 
@@ -487,6 +681,7 @@ Finish with a short report of what changed, tests and benchmark results, and any
         '. Revert those changes and run the request again. No hotspots were marked converted.',
     )
   }
+  validateConfigBoundary(baselineConfig, configPath, state?.last_run?.targets)
   const changedFiles = allChangedFiles.filter(
     (file) => !file.startsWith('.agent/') || file === '.agent/config.json',
   )
@@ -512,6 +707,42 @@ Finish with a short report of what changed, tests and benchmark results, and any
     fail(
       'The benchmark failed after the agent finished. The conversion was not marked as converted ' +
         'and no pull request should be opened. Fix the build or rerun the request.',
+    )
+  }
+
+  const alteredProtectedAfterBench = protectedFiles.filter((rel) => {
+    const current = path.join(root, rel)
+    if (!existsSync(current)) return true
+    try {
+      return !readFileSync(current).equals(readFileSync(path.join(protectedSnapshot, rel)))
+    } catch {
+      return true
+    }
+  })
+  const benchmarkOutputFiles = new Set(['.agent/state/hotspots.json', '.agent/state/HOTSPOTS.md'])
+  const benchmarkOutputPrefixes = ['.agent/build/', '.agent/out/', '.agent/download/']
+  const automationChangesAfterBench = listChangedFiles(root).filter((file) => {
+    if (!isProtectedAutomationFile(file)) return false
+    if (benchmarkOutputFiles.has(file)) return false
+    if (benchmarkOutputPrefixes.some((prefix) => file.startsWith(prefix))) return false
+    return true
+  })
+  const protectedAfterBench = [...new Set([...alteredProtectedAfterBench, ...automationChangesAfterBench])]
+  if (protectedAfterBench.length > 0) {
+    fail(
+      'The verification benchmark changed agent or workflow files that must stay untouched: ' +
+        protectedAfterBench.join(', ') +
+        '. No hotspots were marked converted.',
+    )
+  }
+  validateConfigBoundary(baselineConfig, configPath, state?.last_run?.targets)
+  const headAfterBench = runCapture('git', ['rev-parse', 'HEAD'], root)
+  if (headAfterBench.error || headAfterBench.status !== 0) {
+    fail(`Cannot read git HEAD after the verification benchmark: ${commandError(headAfterBench)}`)
+  }
+  if (headAfterBench.stdout.trim() !== baseSha) {
+    fail(
+      'The verification benchmark created or changed git commits during the run. No hotspots were marked converted.',
     )
   }
 
@@ -577,7 +808,25 @@ Finish with a short report of what changed, tests and benchmark results, and any
     )
   }
 
+  const filesBeforeTests = snapshotRepoFiles(root)
   runTestCommands(tests, root)
+  const filesChangedByTests = snapshotChanges(filesBeforeTests, snapshotRepoFiles(root))
+  if (filesChangedByTests.length > 0) {
+    fail(
+      'Test commands changed repository files after the verification benchmark: ' +
+        filesChangedByTests.join(', ') +
+        '. Tests must not modify tracked or untracked repository files. No hotspots were marked converted.',
+    )
+  }
+  const headAfterTests = runCapture('git', ['rev-parse', 'HEAD'], root)
+  if (headAfterTests.error || headAfterTests.status !== 0) {
+    fail(`Cannot read git HEAD after the test commands: ${commandError(headAfterTests)}`)
+  }
+  if (headAfterTests.stdout.trim() !== baseSha) {
+    fail(
+      'Test commands created or changed git commits during the run. No hotspots were marked converted.',
+    )
+  }
 
   const note = `Converted by Freebuff on request: ${request}`.replace(/\s+/g, ' ').slice(0, 500)
   const markArgs = [

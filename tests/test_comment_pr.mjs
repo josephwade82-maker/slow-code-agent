@@ -48,7 +48,7 @@ async function runComment(t, { report, config = {}, env = {}, args = [], existin
   t.after(() => rmSync(work, { recursive: true, force: true }))
   const reportPath = path.join(work, 'HOTSPOTS.md')
   const configPath = path.join(work, 'config.json')
-  writeFileSync(reportPath, report)
+  if (report !== null) writeFileSync(reportPath, report)
   writeFileSync(configPath, JSON.stringify(config))
 
   const requests = []
@@ -249,7 +249,7 @@ test('sanitizes untrusted report text in comments', async (t) => {
     report: buildReport({
       rowCount: 1,
       notes:
-        '- Warning: <img src=x onerror=alert(1)> [click](https://evil.test) https://bare.test/path @user ![pic](https://evil.test/x.png)',
+        '- Warning: <img src=x onerror=alert(1)> [click](https://evil.test) [ref][evil] [x]: https://evil.test/ref www.evil.test ftp://evil.test/file https://bare.test/path @user ![pic](https://evil.test/x.png) ![refpic][evil]',
     }),
     config: { pr_comment_mode: 'full' },
   })
@@ -258,6 +258,12 @@ test('sanitizes untrusted report text in comments', async (t) => {
   assert.ok(!body.includes('<img'))
   assert.ok(body.includes('&lt;img'))
   assert.ok(!body.includes('](https://evil.test'))
+  assert.ok(!body.includes('[ref][evil]'))
+  assert.ok(!body.includes('[x]: https://evil.test'))
+  assert.ok(!body.includes('www.evil.test'))
+  assert.ok(body.includes('www[.]evil.test'))
+  assert.ok(!body.includes('ftp://evil.test'))
+  assert.ok(body.includes('ftp[:]//evil.test'))
   assert.ok(body.includes('https[:]//bare.test/path'))
   assert.ok(body.includes('@\u200buser'))
 })
@@ -268,7 +274,7 @@ test('sanitizes report text for job summaries', (t) => {
   const reportPath = path.join(work, 'HOTSPOTS.md')
   writeFileSync(
     reportPath,
-    '# Report\n<img src=x onerror=alert(1)> [click](https://evil.test) https://bare.test @user ![pic](https://evil.test/x.png)\n',
+    '# Report\n<img src=x onerror=alert(1)> [click](https://evil.test) [ref][x] [x]: https://evil.test/ref www.evil.test https://bare.test @user ![pic](https://evil.test/x.png)\n',
   )
   const result = spawnSync(process.execPath, [SANITIZER, reportPath], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
@@ -276,8 +282,32 @@ test('sanitizes report text for job summaries', (t) => {
   assert.ok(!result.stdout.includes('<img'))
   assert.ok(result.stdout.includes('&lt;img'))
   assert.ok(!result.stdout.includes('](https://evil.test'))
+  assert.ok(!result.stdout.includes('[ref][x]'))
+  assert.ok(!result.stdout.includes('[x]: https://evil.test'))
+  assert.ok(!result.stdout.includes('www.evil.test'))
+  assert.ok(result.stdout.includes('www[.]evil.test'))
   assert.ok(result.stdout.includes('https[:]//bare.test'))
   assert.ok(result.stdout.includes('@\u200buser'))
+})
+
+test('replaces a stale sticky comment when no fresh report exists', async (t) => {
+  const result = await runComment(t, {
+    report: null,
+    existingComments: [{ id: 42, body: `${MARKER}\nold hotspot table` }],
+    args: ['--missing-report'],
+    env: { RUN_URL: 'https://example.test/run/1' },
+  })
+  assert.equal(result.code, 0, result.stderr)
+  assert.deepEqual(
+    result.requests.map((request) => request.method),
+    ['PATCH'],
+  )
+  const updated = result.requests[0]
+  assert.match(updated.url, /\/repos\/owner\/repo\/issues\/comments\/42$/)
+  assert.ok(updated.payload.body.startsWith(MARKER))
+  assert.match(updated.payload.body, /No fresh benchmark report was produced for this run/)
+  assert.match(updated.payload.body, /\[View workflow run\]\(https:\/\/example\.test\/run\/1\)/)
+  assert.ok(!updated.payload.body.includes('old hotspot table'))
 })
 
 test('soft-fail skips the comment when the token is read-only', async (t) => {

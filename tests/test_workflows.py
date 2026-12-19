@@ -10,6 +10,7 @@ and its gate.
 from __future__ import annotations
 
 import json
+import subprocess
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 GITHUB_BENCHMARK = ROOT / ".github" / "workflows" / "slow-code-agent.yml"
 GITHUB_COMMENT = ROOT / ".github" / "workflows" / "slow-code-agent-comment.yml"
+PACKAGE_CI = ROOT / ".github" / "workflows" / "package-tests.yml"
 FORGEJO_BENCHMARK = ROOT / ".forgejo" / "workflows" / "slow-code-agent.yml"
 
 
@@ -233,6 +235,20 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
         ("Forgejo", FORGEJO_BENCHMARK),
     )
 
+    def test_benchmark_workflows_parse_with_expected_triggers_and_jobs(self):
+        for platform, path in self.WORKFLOWS:
+            with self.subTest(platform=platform):
+                workflow = load_workflow(path)
+                triggers = workflow["on"]
+                self.assertIn("pull_request", triggers)
+                self.assertIn("push", triggers)
+                self.assertEqual(triggers["push"]["branches"], ["main"])
+                self.assertIn("workflow_dispatch", triggers)
+                convert_input = triggers["workflow_dispatch"]["inputs"]["convert"]
+                self.assertEqual(str(convert_input.get("required")), "false")
+                self.assertIn("benchmark", workflow["jobs"])
+                self.assertIn("convert", workflow["jobs"])
+
     def test_benchmark_step_order_matches_contract(self):
         expected_steps = {
             "GitHub": [
@@ -329,9 +345,20 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
                     f"{platform} tracker step",
                     lambda step: "bench.py run" in step_command(step),
                 )
+                stage_index, _ = find_named_step(steps, "Stage benchmark report artifact")
                 summary_index, _ = find_named_step(steps, "Publish job summary")
+                upload_index, _ = find_named_step(steps, "Upload benchmark report")
                 self.assertLess(tracker_index, gate_index, "the gate must run after the tracker")
+                self.assertLess(tracker_index, stage_index, "stage the report after the tracker")
+                self.assertLess(stage_index, summary_index, "the summary must use the staged report")
                 self.assertLess(summary_index, gate_index, "the report must exist before the gate")
+                self.assertLess(upload_index, gate_index, "upload the report before the gate")
+
+                if platform == "Forgejo":
+                    commit_index, _ = find_named_step(steps, "Commit tracking data")
+                    self.assertLess(gate_index, commit_index, "the gate must run before the tracking commit")
+                else:
+                    self.assertEqual(workflow["jobs"]["record"].get("needs"), "benchmark")
 
                 convert_names = [
                     step.get("name")
@@ -351,6 +378,7 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
         note_if = note.get("if", "")
         command = step_command(note)
 
+        self.assertEqual(note.get("shell"), "bash")
         self.assertIn("always()", note_if, "the limitation note must run when the gate fails")
         self.assertIn(
             "github.event_name == 'pull_request'",
@@ -376,6 +404,13 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
         commit_index, _ = find_named_step(steps, "Commit tracking data")
         self.assertLess(gate_index, note_index, "the limitation note must run after the gate")
         self.assertLess(note_index, commit_index, "the limitation note must run before the tracking commit")
+
+        convert_names = [
+            step.get("name")
+            for step in job_steps(workflow, "convert")
+            if isinstance(step, dict)
+        ]
+        self.assertNotIn("Note Forgejo PR comment limitation", convert_names)
 
         for job_name in ("benchmark", "convert"):
             for step in job_steps(workflow, job_name):
@@ -565,6 +600,143 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
                     "the job summary must not append the raw report",
                 )
 
+    def test_benchmark_workflows_install_all_required_tools(self):
+        required_tools = ("gcc", "g++", "gobjc", "gobjc++", "binutils")
+        for platform, path in self.WORKFLOWS:
+            with self.subTest(platform=platform):
+                workflow = load_workflow(path)
+                for job_name in ("benchmark", "convert"):
+                    commands = "\n".join(
+                        step_command(step)
+                        for step in job_steps(workflow, job_name)
+                        if isinstance(step, dict)
+                    )
+                    for tool in required_tools:
+                        self.assertIn(
+                            tool,
+                            commands,
+                            f"{platform} {job_name} must install {tool} for the demo and doctor checks",
+                        )
+
+    def test_benchmark_jobs_do_not_use_conversion_secrets(self):
+        for platform, path in self.WORKFLOWS:
+            with self.subTest(platform=platform):
+                workflow = load_workflow(path)
+                for job_name in ("benchmark", "record"):
+                    job = workflow["jobs"].get(job_name)
+                    if job is None:
+                        continue
+                    self.assertNotIn(
+                        "CODEBUFF_API_KEY",
+                        json.dumps(job),
+                        f"{platform} {job_name} must not receive the conversion API key",
+                    )
+                steps = job_steps(workflow, "convert")
+                ask_index = find_step_index(
+                    steps,
+                    f"{platform} conversion request step",
+                    lambda step: "convert.mjs" in step_command(step),
+                )
+                self.assertIn(
+                    "CODEBUFF_API_KEY",
+                    steps[ask_index].get("env") or {},
+                    "the conversion step must read the API key from the repository secret",
+                )
+
+    def test_forgejo_benchmark_and_convert_steps_strip_repository_tokens(self):
+        workflow = load_workflow(FORGEJO_BENCHMARK)
+        for job_name, step_name in (
+            ("benchmark", "Check benchmark setup"),
+            ("benchmark", "Run benchmark tracker"),
+            ("convert", "Install agent dependencies"),
+            ("convert", "Ask Freebuff to convert slow code to Rust"),
+        ):
+            with self.subTest(job=job_name, step=step_name):
+                steps = job_steps(workflow, job_name)
+                _, step = find_named_step(steps, step_name)
+                command = step_command(step)
+                self.assertIn(
+                    "unset FORGEJO_TOKEN GITHUB_TOKEN",
+                    command,
+                    f"{step_name} must not expose the workflow token",
+                )
+
+    def test_conversion_jobs_push_and_open_pull_request_for_their_platform(self):
+        providers = {
+            "GitHub": "github",
+            "Forgejo": "forgejo",
+        }
+        for platform, path in self.WORKFLOWS:
+            with self.subTest(platform=platform):
+                workflow = load_workflow(path)
+                convert_steps = job_steps(workflow, "convert")
+                checkout = find_step_index(
+                    convert_steps,
+                    f"{platform} conversion checkout step",
+                    lambda step: "actions/checkout@" in str(step.get("uses", "")),
+                )
+                checkout_with = convert_steps[checkout].get("with") or {}
+                self.assertEqual(
+                    str(checkout_with.get("persist-credentials")),
+                    "false",
+                    "the conversion checkout must not persist the token",
+                )
+                self.assertEqual(
+                    str(checkout_with.get("fetch-depth")),
+                    "0",
+                    "the conversion job needs the full history for the benchmark baseline",
+                )
+
+                ask_index = find_step_index(
+                    convert_steps,
+                    f"{platform} conversion request step",
+                    lambda step: "convert.mjs" in step_command(step),
+                )
+                ask_command = step_command(convert_steps[ask_index])
+                self.assertIn('--request "$CONVERT_REQUEST"', ask_command)
+                self.assertIn("--repo-root .", ask_command)
+
+                push_index, push_step = find_named_step(
+                    convert_steps,
+                    "Commit, push and open pull request",
+                )
+                push_command = step_command(push_step)
+                self.assertGreater(
+                    push_index,
+                    ask_index,
+                    "push and PR creation must run after the conversion",
+                )
+                self.assertIn("open-pr.mjs", push_command)
+                self.assertIn(f"--provider {providers[platform]}", push_command)
+                self.assertIn("--body-file .agent/out/convert-summary.md", push_command)
+                self.assertIn("credential.helper", push_command)
+                self.assertIn("Refusing to commit changes to agent automation files", push_command)
+                self.assertIn('git commit -m "feat(agent): convert slow code to Rust"', push_command)
+                self.assertIn("TOKEN", push_step.get("env") or {})
+
+    def test_github_record_job_commits_only_the_downloaded_tracking_artifact(self):
+        workflow = load_workflow(GITHUB_BENCHMARK)
+        record_job = workflow["jobs"]["record"]
+        self.assertEqual(record_job.get("needs"), "benchmark")
+        self.assertEqual((record_job.get("permissions") or {}).get("contents"), "write")
+        steps = job_steps(workflow, "record")
+        download = find_step_index(
+            steps,
+            "GitHub record artifact download step",
+            lambda step: str(step.get("uses", "")).startswith("actions/download-artifact@"),
+        )
+        commit_index, commit = find_named_step(steps, "Commit tracking data")
+        self.assertLess(download, commit_index, "download the report before committing tracking data")
+        command = step_command(commit)
+        for expected in (
+            "chore(agent): update slow-code hotspots",
+            "slow-code-artifact/hotspots.json",
+            "slow-code-artifact/HOTSPOTS.md",
+            "git diff --cached --quiet",
+        ):
+            self.assertIn(expected, command)
+        self.assertIn("git push", command)
+
     def test_forgejo_comment_note_and_record_order(self):
         workflow = load_workflow(FORGEJO_BENCHMARK)
         steps = job_steps(workflow, "benchmark")
@@ -594,6 +766,73 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
         )
 
 
+class PackageCIWorkflowTests(unittest.TestCase):
+    def test_package_ci_runs_install_and_workflow_checks(self):
+        workflow = load_workflow(PACKAGE_CI)
+        triggers = workflow["on"]
+        self.assertIn("pull_request", triggers)
+        self.assertIn("push", triggers)
+        self.assertEqual((workflow.get("permissions") or {}).get("contents"), "read")
+
+        steps = job_steps(workflow, "package-tests")
+        checkout = find_step_index(
+            steps,
+            "package CI checkout step",
+            lambda step: str(step.get("uses", "")).startswith("actions/checkout@"),
+        )
+        checkout_with = steps[checkout].get("with") or {}
+        self.assertEqual(str(checkout_with.get("persist-credentials")), "false")
+
+        install_index, install = find_named_step(steps, "Install demo tools")
+        install_command = step_command(install)
+        for tool in ("gcc", "g++", "gobjc", "gobjc++", "binutils"):
+            self.assertIn(tool, install_command, f"package CI must install {tool}")
+
+        commands = "\n".join(
+            step_command(step) for step in steps if isinstance(step, dict)
+        )
+        for expected in (
+            'python3 -m unittest discover -s tests -p "test_*.py" -v',
+            "node --test tests/test_comment_pr.mjs tests/test_convert.mjs",
+            "bash tests/test_setup.sh",
+            "bash setup.sh --self-test",
+            "bash tests/test_demo_e2e.sh",
+            "bash verify-demo.sh",
+        ):
+            self.assertIn(expected, commands, f"package CI must run: {expected}")
+
+        test_index = find_step_index(
+            steps,
+            "package CI Python tests",
+            lambda step: "unittest discover" in step_command(step),
+        )
+        self.assertLess(install_index, test_index, "install demo tools before running tests")
+
+
+class WorkflowShellSyntaxTests(unittest.TestCase):
+    def test_run_steps_are_valid_bash(self):
+        for path in (GITHUB_BENCHMARK, GITHUB_COMMENT, FORGEJO_BENCHMARK, PACKAGE_CI):
+            workflow = load_workflow(path)
+            for job_name, job in workflow["jobs"].items():
+                for step in job.get("steps") or []:
+                    if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+                        continue
+                    label = f"{path.name} job {job_name} step {step.get('name')!r}"
+                    with self.subTest(step=label):
+                        result = subprocess.run(
+                            ["bash", "-n"],
+                            input=step["run"],
+                            text=True,
+                            capture_output=True,
+                            check=False,
+                        )
+                        self.assertEqual(
+                            result.returncode,
+                            0,
+                            f"invalid shell in {label}: {result.stderr}",
+                        )
+
+
 class PullRequestCommentWorkflowTests(unittest.TestCase):
     def test_comment_workflow_runs_after_benchmark_completion(self):
         workflow = load_workflow(GITHUB_COMMENT)
@@ -613,10 +852,10 @@ class PullRequestCommentWorkflowTests(unittest.TestCase):
 
         job = workflow["jobs"]["comment"]
         job_if = job.get("if", "")
-        self.assertIn("pull_request", job_if)
-        self.assertIn("success", job_if)
+        self.assertIn("github.event.workflow_run.event == 'pull_request'", job_if)
+        self.assertIn("github.event.workflow_run.conclusion == 'success'", job_if)
         self.assertIn(
-            "failure",
+            "github.event.workflow_run.conclusion == 'failure'",
             job_if,
             "the comment must still run when the regression gate fails the workflow",
         )
@@ -650,11 +889,33 @@ class PullRequestCommentWorkflowTests(unittest.TestCase):
         self.assertLess(download, resolve_pr, "download the report before resolving the PR")
         self.assertLess(resolve_pr, comment, "resolve the PR number before posting the comment")
         self.assertLess(download, comment, "download the report before posting the comment")
+        resolve_env = steps[resolve_pr].get("env") or {}
+        resolve_command = step_command(steps[resolve_pr])
+        self.assertIn("HEAD_SHA", resolve_env)
+        self.assertIn("/actions/runs/${RUN_ID}/pull_requests", resolve_command)
+        self.assertIn(
+            "/commits/${HEAD_SHA}/pulls",
+            resolve_command,
+            "fork pull requests need a commit-based fallback when the run API returns no PR",
+        )
+        self.assertIn('get("head")', resolve_command)
+        self.assertIn('get("base")', resolve_command)
+
         comment_if = steps[comment].get("if", "")
         self.assertIn(
-            "steps.download.outcome == 'success'",
+            "steps.pr.outcome == 'success'",
             comment_if,
-            "the comment must wait for the report artifact download",
+            "the comment must run after resolving the PR, even when the download fails",
+        )
+        download_step = steps[download]
+        self.assertEqual(str(download_step.get("continue-on-error")), "true")
+        comment_command = step_command(steps[comment])
+        self.assertIn("HOTSPOTS.md", comment_command)
+        self.assertIn("--missing-report", comment_command)
+        self.assertIn(
+            "No fresh benchmark report is in the artifact",
+            comment_command,
+            "a missing report must replace a stale comment instead of skipping it",
         )
 
 

@@ -397,6 +397,30 @@ def compiler_for(lang: str, cfg: dict[str, Any], target: dict[str, Any]) -> str:
     return str(cfg["compilers"][lang])
 
 
+CHILD_SECRET_ENV_KEYS = (
+    "CODEBUFF_API_KEY",
+    "FREEBUFF_API_KEY",
+    "GITHUB_TOKEN",
+    "FORGEJO_TOKEN",
+    "GH_TOKEN",
+    "ACTIONS_RUNTIME_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+)
+
+
+def clean_child_env(extra: dict[str, Any] | None = None) -> dict[str, str]:
+    """Return an environment for target commands without CI secrets."""
+    env = os.environ.copy()
+    for key in CHILD_SECRET_ENV_KEYS:
+        env.pop(key, None)
+    if extra:
+        env.update({str(k): str(v) for k, v in extra.items()})
+    for key in CHILD_SECRET_ENV_KEYS:
+        env.pop(key, None)
+    return env
+
+
 def helpful_compiler_error(compiler: str, output: str) -> str:
     if "cc1obj" in output or "cc1objplus" in output:
         return (
@@ -424,6 +448,7 @@ def compile_target(root: Path, cfg: dict[str, Any], target: dict[str, Any]) -> t
                 build_cmd,
                 shell=True,
                 cwd=str(root),
+                env=clean_child_env(),
                 capture_output=True,
                 text=True,
                 timeout=float(target.get("build_timeout_seconds", cfg["build_timeout_seconds"])),
@@ -480,6 +505,7 @@ def compile_target(root: Path, cfg: dict[str, Any], target: dict[str, Any]) -> t
             proc = subprocess.run(
                 cmd,
                 cwd=str(root),
+                env=clean_child_env(),
                 capture_output=True,
                 text=True,
                 timeout=float(target.get("build_timeout_seconds", cfg["build_timeout_seconds"])),
@@ -513,6 +539,7 @@ def compile_target(root: Path, cfg: dict[str, Any], target: dict[str, Any]) -> t
         proc = subprocess.run(
             cmd,
             cwd=str(root),
+            env=clean_child_env(),
             capture_output=True,
             text=True,
             timeout=float(target.get("build_timeout_seconds", cfg["build_timeout_seconds"])),
@@ -849,7 +876,9 @@ def run_gprof(gprof: str, binary: Path, gmon: Path) -> tuple[list[dict[str, Any]
         raise BenchError(f"gprof failed:\n{detail}")
     entries = parse_profile(proc2.stdout)
     if not entries:
-        raise BenchError("gprof returned no flat-profile entries")
+        if notes:
+            eprint("bench.py: " + "; ".join(notes))
+        return [], False, ""
     if notes:
         eprint("bench.py: " + "; ".join(notes))
     line_mode = any(e.get("line") is not None for e in entries)
@@ -1013,8 +1042,7 @@ def profile_target(
     with run_log.open("a", encoding="utf-8") as log_fh:
         log_fh.write(f"# target: {name}\n# command: {run_cmd}\n# cwd: {run_cwd}\n")
         for run_idx in range(1, runs + 1):
-            env = os.environ.copy()
-            env.update({str(k): str(v) for k, v in target.get("env", {}).items()})
+            env = clean_child_env(target.get("env", {}))
             env["GMON_OUT_PREFIX"] = str(build_dir / "gmon")
             log_fh.write(f"\n## run {run_idx}/{runs}\n")
             log_fh.flush()
@@ -1833,9 +1861,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         rec["rank"] = rank
 
     if errors:
-        ok_count = sum(1 for r in target_results if r["status"] == "ok")
-        run_meta["status"] = "partial" if ok_count else "failed"
-        run_meta["errors"] = errors
+        eprint(
+            "bench.py: benchmark run failed; the existing tracking state and report were not changed. "
+            + "; ".join(errors)
+        )
+        return 1
     run_meta["targets"] = target_results
     run_meta["total_self_seconds"] = round(sum(float(r.get("total_self_seconds") or 0.0) for r in target_results), 4)
     run_meta["hotspot_count"] = len(current)
@@ -1848,7 +1878,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     report = render_markdown(state)
     write_text(markdown_path, report)
     print(report, end="")
-    return 1 if errors else 0
+    return 0
 
 
 def cmd_gate(args: argparse.Namespace) -> int:

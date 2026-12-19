@@ -16,9 +16,13 @@ export function sanitizeUntrustedMarkdown(text) {
     .replace(/\r\n?/g, '\n')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
+    .replace(/^[ \t]{0,3}\[[^\]\r\n]+\]:[^\r\n]*$/gm, '')
+    .replace(/!\[([^\]]*)\]\[[^\]]*\]/g, '$1')
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/\b(https?):\/\//gi, '$1[:]//')
+    .replace(/\b(https?|ftp):\/\//gi, '$1[:]//')
+    .replace(/\bwww\./gi, 'www[.]')
     .replace(/@/g, '@\u200b')
 }
 

@@ -44,6 +44,19 @@ run_setup() {
   return 0
 }
 
+run_setup_in() {
+  local bin_dir="$1"
+  local work_dir="$2"
+  local script="$3"
+  shift 3
+  set +e
+  (cd "$work_dir" && PATH="$bin_dir:$PATH" CODEBUFF_API_KEY="setup-test-key" \
+    bash "$script" "$@") >"$OUT" 2>&1
+  LAST_RC=$?
+  set -e
+  return 0
+}
+
 make_target() {
   mkdir -p "$1/.git" "$1/bench"
   printf 'int main(void) { return 0; }\n' > "$1/bench/sample.c"
@@ -101,7 +114,26 @@ fi
 exit 0
 TOOL
 cp "$GOOD_BIN/gcc" "$GOOD_BIN/g++"
-for tool in git npm rustc cargo; do
+cat > "$GOOD_BIN/git" <<'TOOL'
+#!/bin/sh
+if [ "${1:-}" = "-C" ]; then
+  dir="${2:-}"
+  if [ "${3:-}" = "rev-parse" ] && [ "${4:-}" = "--is-inside-work-tree" ]; then
+    echo true
+    exit 0
+  fi
+  if [ "${3:-}" = "rev-parse" ] && [ "${4:-}" = "--show-toplevel" ]; then
+    top="$dir"
+    while [ "$top" != "/" ] && [ ! -e "$top/.git" ]; do
+      top="$(dirname "$top")"
+    done
+    if [ -e "$top/.git" ]; then echo "$top"; fi
+    exit 0
+  fi
+fi
+exit 0
+TOOL
+for tool in npm rustc cargo; do
   printf '#!/bin/sh\nexit 0\n' > "$GOOD_BIN/$tool"
 done
 chmod +x "$GOOD_BIN"/*
@@ -138,16 +170,22 @@ if [ "$LAST_RC" -eq 0 ]; then
   printf '\nselftest-keep\n' >> "$RERUN/.agent/state/HOTSPOTS.md"
   printf '# selftest-ignore\n' >> "$RERUN/.agent/.gitignore"
   printf '# stale managed file\n' > "$RERUN/.agent/README.md"
+  printf '# stale github benchmark\n' > "$RERUN/.github/workflows/slow-code-agent.yml"
+  printf '# stale github comment\n' > "$RERUN/.github/workflows/slow-code-agent-comment.yml"
+  printf '# stale forgejo benchmark\n' > "$RERUN/.forgejo/workflows/slow-code-agent.yml"
   run_setup "$GOOD_BIN" "$SETUP" --repo "$RERUN"
   if [ "$LAST_RC" -eq 0 ] \
     && grep -Fq '"selftest_marker": true' "$RERUN/.agent/config.json" \
     && grep -Fq "selftest-keep" "$RERUN/.agent/state/HOTSPOTS.md" \
     && grep -Fq "selftest-ignore" "$RERUN/.agent/.gitignore" \
     && cmp -s "$PACKAGE_DIR/.agent/README.md" "$RERUN/.agent/README.md" \
-    && grep -Fq "Updated: 1" "$OUT" \
+    && cmp -s "$PACKAGE_DIR/.github/workflows/slow-code-agent.yml" "$RERUN/.github/workflows/slow-code-agent.yml" \
+    && cmp -s "$PACKAGE_DIR/.github/workflows/slow-code-agent-comment.yml" "$RERUN/.github/workflows/slow-code-agent-comment.yml" \
+    && cmp -s "$PACKAGE_DIR/.forgejo/workflows/slow-code-agent.yml" "$RERUN/.forgejo/workflows/slow-code-agent.yml" \
+    && grep -Fq "Updated: 4" "$OUT" \
     && grep -Fq "Kept existing data: 3" "$OUT" \
     && grep -Fq "Doctor passed." "$OUT"; then
-    pass "re-run keeps data files, updates managed files and runs doctor"
+    pass "re-run keeps data files, updates managed files and workflows, and runs doctor"
   else
     fail "re-run keeps data files, updates managed files and runs doctor"
   fi
@@ -169,6 +207,71 @@ if [ "$LAST_RC" -eq 1 ] \
   pass "missing package files stop install before copying"
 else
   fail "missing package files stop install before copying"
+fi
+
+# Setup rejects a subdirectory of a git repository
+NESTED_REPO="$TMP_ROOT/nested-repo"
+make_target "$NESTED_REPO"
+mkdir -p "$NESTED_REPO/subdir"
+run_setup "$GOOD_BIN" "$SETUP" --repo "$NESTED_REPO/subdir"
+if [ "$LAST_RC" -eq 1 ] \
+  && grep -Fq "Target must be the root of a git repository" "$OUT" \
+  && [ ! -e "$NESTED_REPO/subdir/.agent" ]; then
+  pass "setup rejects a repository subdirectory"
+else
+  fail "setup rejects a repository subdirectory"
+fi
+
+# Help works without touching a repository
+run_setup "$GOOD_BIN" "$SETUP" --help
+if [ "$LAST_RC" -eq 0 ] && grep -Fq "Usage:" "$OUT"; then
+  pass "--help prints usage and exits 0"
+else
+  fail "--help prints usage and exits 0"
+fi
+
+# Positional target path works
+POSITIONAL="$TMP_ROOT/positional-repo"
+make_target "$POSITIONAL"
+run_setup "$GOOD_BIN" "$SETUP" "$POSITIONAL"
+if [ "$LAST_RC" -eq 0 ] \
+  && grep -Fq "Doctor passed." "$OUT" \
+  && [ -f "$POSITIONAL/.agent/scripts/bench.py" ]; then
+  pass "positional target path installs the agent"
+else
+  fail "positional target path installs the agent"
+fi
+
+# Default target is the current directory
+DEFAULT_TARGET="$TMP_ROOT/default-repo"
+make_target "$DEFAULT_TARGET"
+run_setup_in "$GOOD_BIN" "$DEFAULT_TARGET" "$SETUP"
+if [ "$LAST_RC" -eq 0 ] \
+  && grep -Fq "Doctor passed." "$OUT" \
+  && [ -f "$DEFAULT_TARGET/.agent/scripts/bench.py" ]; then
+  pass "default target is the current directory"
+else
+  fail "default target is the current directory"
+fi
+
+# Missing target and non-git target fail before copying
+run_setup "$GOOD_BIN" "$SETUP" --repo "$TMP_ROOT/does-not-exist"
+if [ "$LAST_RC" -eq 1 ] && grep -Fq "Target repository does not exist" "$OUT"; then
+  pass "missing target repository is rejected"
+else
+  fail "missing target repository is rejected"
+fi
+
+NOT_GIT="$TMP_ROOT/not-a-repo"
+mkdir -p "$NOT_GIT"
+printf 'int main(void) { return 0; }\n' > "$NOT_GIT/sample.c"
+run_setup "$GOOD_BIN" "$SETUP" --repo "$NOT_GIT"
+if [ "$LAST_RC" -eq 1 ] \
+  && grep -Fq "Target is not a git repository" "$OUT" \
+  && [ ! -e "$NOT_GIT/.agent" ]; then
+  pass "non-git target is rejected before copying"
+else
+  fail "non-git target is rejected before copying"
 fi
 
 # --check with working tools
@@ -257,6 +360,70 @@ if [ "$LAST_RC" -eq 0 ] \
   pass "--check warns when Objective-C support is missing"
 else
   fail "--check warns when Objective-C support is missing"
+fi
+
+# --check does not copy files into a target
+CHECK_TARGET="$TMP_ROOT/check-only-repo"
+make_target "$CHECK_TARGET"
+run_setup "$GOOD_BIN" "$SETUP" --repo "$CHECK_TARGET" --check
+if [ "$LAST_RC" -eq 0 ] \
+  && grep -Fq "Tool check passed." "$OUT" \
+  && [ ! -e "$CHECK_TARGET/.agent" ] \
+  && [ ! -e "$CHECK_TARGET/.github" ] \
+  && [ ! -e "$CHECK_TARGET/.forgejo" ]; then
+  pass "--check does not copy files into the target"
+else
+  fail "--check does not copy files into the target"
+fi
+
+# Installed .agent/setup.sh --check passes
+run_setup "$GOOD_BIN" "$FRESH/.agent/setup.sh" --check
+if [ "$LAST_RC" -eq 0 ] && grep -Fq "Tool check passed." "$OUT"; then
+  pass "installed .agent/setup.sh --check passes"
+else
+  fail "installed .agent/setup.sh --check passes"
+fi
+
+# --check fails when a non-compiler required tool cannot run
+BAD_RUSTC="$TMP_ROOT/bad-rustc-bin"
+cp -R "$GOOD_BIN" "$BAD_RUSTC"
+cat > "$BAD_RUSTC/rustc" <<'TOOL'
+#!/bin/sh
+echo "rustc is broken" >&2
+exit 1
+TOOL
+chmod +x "$BAD_RUSTC/rustc"
+run_setup "$BAD_RUSTC" "$SETUP" --check
+if [ "$LAST_RC" -eq 1 ] \
+  && grep -Fq "rustc" "$OUT" \
+  && grep -Fq "cannot run" "$OUT" \
+  && grep -Fq "Tool check failed" "$OUT"; then
+  pass "--check fails when rustc cannot run"
+else
+  fail "--check fails when rustc cannot run"
+fi
+
+# A failed required tool check still installs files and exits 1
+BAD_NODE_INSTALL="$TMP_ROOT/bad-node-install-bin"
+cp -R "$GOOD_BIN" "$BAD_NODE_INSTALL"
+cat > "$BAD_NODE_INSTALL/node" <<'TOOL'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then echo "v16.0.0"; exit 0; fi
+if [ "${1:-}" = "-e" ]; then exit 1; fi
+exit 0
+TOOL
+chmod +x "$BAD_NODE_INSTALL/node"
+BAD_TOOL_TARGET="$TMP_ROOT/bad-tool-repo"
+make_target "$BAD_TOOL_TARGET"
+run_setup "$BAD_NODE_INSTALL" "$SETUP" --repo "$BAD_TOOL_TARGET"
+if [ "$LAST_RC" -eq 1 ] \
+  && grep -Fq "Files were installed, but" "$OUT" \
+  && grep -Fq "node v16.0.0 is too old" "$OUT" \
+  && [ -f "$BAD_TOOL_TARGET/.agent/scripts/bench.py" ] \
+  && [ -f "$BAD_TOOL_TARGET/.github/workflows/slow-code-agent.yml" ]; then
+  pass "failed tool check still installs files and exits 1"
+else
+  fail "failed tool check still installs files and exits 1"
 fi
 
 # --check fails when Node.js is too old

@@ -18,7 +18,7 @@ The agent package lives in `.agent/` (singular). Freebuff's normal project loade
 | `pre-use-check.sh` (package root) | One-command pre-use check: runs the setup self-test, benchmark tests, comment tests, conversion tests, setup script tests and workflow checks without changing a real repository. |
 | `setup.sh` (package root; installed as `.agent/setup.sh`) | Copies the agent and workflow files into an existing repository, checks the required tools, and has `--self-test` and `--self-check` modes. |
 | `run-demo.sh` (package root) | Short one-step demo check: copies `demo/` into a temporary git repository, then runs setup, tool check, sample tests, tracker, report check and the tracking-only gate. It removes the temporary repository on exit. |
-| `verify-demo.sh` (package root) | Full local check: copies `demo/` into a temporary git repository, then runs setup, doctor, tracker, report, a real regression gate failure check, demo tests, package tests and the setup self-test. The gate check restores the baseline. |
+| `verify-demo.sh` (package root) | Full local check: copies `demo/` into a temporary git repository, then runs setup, doctor, tracker, report, both regression gate modes (enabled pass, controlled failure, tracking-only), demo tests, package tests and the setup self-test. The gate check restores the baseline. |
 | `prepare-demo-repo.sh` (package root) | Live test helper: copies `demo/` into a new git repository, runs setup, commits the installed files, and prints the push, secret, permission and workflow steps for GitHub and Forgejo. |
 | `.agent/agents/cpp-rust-benchmarker.ts` | Freebuff custom agent definition and conversion rules. |
 | `.agent/config.json` | Benchmark targets, flags, thresholds and discovery settings. |
@@ -154,7 +154,7 @@ Run `./verify-demo.sh` for a one-command check of this package with the demo pro
 
 For a short one-step check, run `./run-demo.sh` from the package folder. It copies `demo/` into a temporary git repository and runs setup, tool check, sample tests, tracker, report check and the tracking-only gate. It removes the temporary repository when it exits.
 
-For a deeper one-command check, run `./verify-demo.sh` from the package folder. It copies `demo/` into a temporary git repository and runs setup, doctor, tracker, report, a real regression gate check, demo tests and package tests. The gate check raises the `slow_c` workload, verifies the gate output, exit code 1 and failed report, then restores the baseline. It removes the temporary repository on success. Use `./verify-demo.sh --keep` to keep it and a copy of the failed gate report for inspection.
+For a deeper one-command check, run `./verify-demo.sh` from the package folder. It copies `demo/` into a temporary git repository and runs setup, doctor, tracker, report, a real regression gate check, demo tests and package tests. The gate check verifies an enabled-gate pass on the clean baseline, raises the `slow_c` workload, verifies the failed gate output, exit code 1 and failed report, then restores the baseline and verifies tracking-only mode. It removes the temporary repository on success. Use `./verify-demo.sh --keep` to keep it and a copy of the failed gate report for inspection.
 
 To prepare a repository for a live GitHub or Forgejo conversion test, run `./prepare-demo-repo.sh` from the package folder. You can pass another new path: `./prepare-demo-repo.sh /tmp/my-demo-repo`. It copies `demo/` into a new git repository, runs setup, commits the installed agent files, and prints the exact push, secret, permission and workflow steps for GitHub and Forgejo. It does not push or contact either service.
 
@@ -205,25 +205,25 @@ git push -u origin main
 
    - **GitHub:** in the pull request, click **Close pull request**, then **Delete branch**. With the GitHub CLI, run `gh pr close <pr-number> --delete-branch`.
    - **Forgejo:** in the pull request, click **Close pull request**, then delete the branch if the page shows **Delete branch**.
-   - If the conversion branch still exists, delete it with:
+   - If the conversion branch still exists, delete it from the remote with:
 
      ```bash
      git push origin --delete agent/rust-convert-<run-id>-<attempt>-<timestamp>
-     git branch -D agent/rust-convert-<run-id>-<attempt>-<timestamp>  # only if it exists locally
      ```
 
-   - For a disposable test repository, remove the tracking changes by resetting `main` to the commit before the first tracking commit, then push:
+   - For a disposable test repository, remove the tracking changes by resetting `main` to the commit before the oldest tracking commit, then push:
 
      ```bash
      git fetch origin
      git checkout main
+     git branch -D agent/rust-convert-<run-id>-<attempt>-<timestamp>  # only if it exists locally
      git pull --ff-only origin main
-     git log --oneline -- .agent/state/hotspots.json .agent/state/HOTSPOTS.md
+     git log --oneline --grep='^chore(agent): update slow-code hotspots$' -- .agent/state/hotspots.json .agent/state/HOTSPOTS.md
      git reset --hard <baseline-commit>
      git push --force-with-lease origin main
      ```
 
-     If the repository has other work you must keep, run `git revert <tracking-commit>` for each tracking commit and push instead of resetting `main`. Optionally remove local conversion output with `rm -rf .agent/out .agent/build`.
+     The `git log` list shows newest commits first. Use the commit just before the oldest tracking commit (the bottom line) as `<baseline-commit>`. If the repository has other work you must keep, run `git revert <tracking-commit>` for each tracking commit and push instead of resetting `main`. Optionally remove local conversion output with `rm -rf .agent/out .agent/build`.
 
 **Troubleshooting the live conversion test:**
 
@@ -302,14 +302,15 @@ Do not merge the conversion pull request. After you close it and delete the conv
 ```bash
 git fetch origin
 git checkout main
+git branch -D <conversion-branch>  # only if it exists locally
 git pull --ff-only origin main
-git log --oneline -- .agent/state/hotspots.json .agent/state/HOTSPOTS.md
+git log --oneline --grep='^chore(agent): update slow-code hotspots$' -- .agent/state/hotspots.json .agent/state/HOTSPOTS.md
 git reset --hard <baseline-commit>
 git push --force-with-lease origin main
 rm -rf .agent/out .agent/build
 ```
 
-Use the commit before the first `chore(agent): update slow-code hotspots` commit as `<baseline-commit>`. If the repository has other work you must keep, do not reset `main`. Run `git revert <tracking-commit>` for each tracking commit and push instead.
+The `git log` list shows newest commits first. Use the commit just before the oldest tracking commit (the bottom line) as `<baseline-commit>`. If the repository has other work you must keep, do not reset `main`. Run `git revert <tracking-commit>` for each tracking commit and push instead.
 
 ## Configure benchmark targets
 

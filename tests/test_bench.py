@@ -494,5 +494,69 @@ class SelectorTests(unittest.TestCase):
             self.assertEqual(json.loads(stdout.getvalue()), [])
 
 
+class FailedRunTests(unittest.TestCase):
+    def test_failed_explicit_target_keeps_existing_tracking_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = make_config(
+                targets=[{"name": "sample-bench", "sources": ["bench/sample.c"]}]
+            )
+            bench.write_json(root / ".agent" / "config.json", cfg)
+            (root / "bench").mkdir()
+            (root / "bench" / "sample.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            state = new_state()
+            run_update(state, [current_item("slow_c", 0.2)], run_id="stable-run")
+            state_path = root / ".agent" / "state" / "hotspots.json"
+            markdown_path = root / ".agent" / "state" / "HOTSPOTS.md"
+            bench.write_json(state_path, state)
+            report = bench.render_markdown(state)
+            bench.write_text(markdown_path, report)
+            original_state = state_path.read_text(encoding="utf-8")
+
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(bench, "profile_target", side_effect=bench.BenchError("run crashed")),
+                mock.patch.object(bench.shutil, "which", return_value="/fake/gprof"),
+                contextlib.redirect_stderr(stderr),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                code = bench.main(["run", "--repo-root", str(root)])
+
+            self.assertEqual(code, 1)
+            self.assertIn("existing tracking state and report were not changed", stderr.getvalue())
+            self.assertEqual(state_path.read_text(encoding="utf-8"), original_state)
+            self.assertEqual(markdown_path.read_text(encoding="utf-8"), report)
+
+    def test_gprof_with_no_entries_returns_an_empty_profile(self):
+        fake = types.SimpleNamespace(returncode=0, stdout="Flat profile:\n\n", stderr="")
+        with mock.patch.object(bench.subprocess, "run", return_value=fake):
+            entries, line_mode, note = bench.run_gprof(
+                "gprof", Path("/tmp/sample-bin"), Path("/tmp/gmon.out")
+            )
+        self.assertEqual(entries, [])
+        self.assertFalse(line_mode)
+        self.assertEqual(note, "")
+
+
+class ChildEnvironmentTests(unittest.TestCase):
+    def test_clean_child_env_strips_conversion_and_repository_secrets(self):
+        secrets = {
+            "CODEBUFF_API_KEY": "key",
+            "FREEBUFF_API_KEY": "key",
+            "GITHUB_TOKEN": "gh",
+            "FORGEJO_TOKEN": "fj",
+            "GH_TOKEN": "gh2",
+            "ACTIONS_RUNTIME_TOKEN": "runtime",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "id",
+            "ACTIONS_ID_TOKEN_REQUEST_URL": "url",
+        }
+        with mock.patch.dict(bench.os.environ, {**secrets, "SAFE_VALUE": "keep"}, clear=False):
+            env = bench.clean_child_env({"TARGET_VALUE": "yes", "GITHUB_TOKEN": "override"})
+        self.assertEqual(env.get("TARGET_VALUE"), "yes")
+        self.assertEqual(env.get("SAFE_VALUE"), "keep")
+        for key in secrets:
+            self.assertNotIn(key, env)
+
+
 if __name__ == "__main__":
     unittest.main()

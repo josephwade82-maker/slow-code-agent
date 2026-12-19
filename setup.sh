@@ -73,6 +73,7 @@ REQUIRED_PACKAGE_FILES=(
 )
 SELF_CHECK_EXTRA_FILES=(
   "pre-use-check.sh"
+  "prepare-demo-repo.sh"
   "run-demo.sh"
   "verify-demo.sh"
   "demo/README.md"
@@ -494,6 +495,14 @@ if [ "$CHECK_ONLY" -eq 0 ]; then
     if ! command -v git >/dev/null 2>&1 || ! git -C "$DEST" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
       fail "Target is not a git repository: $DEST"
     fi
+    GIT_TOP="$(git -C "$DEST" rev-parse --show-toplevel 2>/dev/null || true)"
+    if [ -z "$GIT_TOP" ] || [ ! -d "$GIT_TOP" ]; then
+      fail "Target is not a git repository: $DEST"
+    fi
+    GIT_TOP="$(cd "$GIT_TOP" && pwd -P)"
+    if [ "$GIT_TOP" != "$DEST" ]; then
+      fail "Target must be the root of a git repository: $DEST (repository root is $GIT_TOP)."
+    fi
   fi
 
   if ! check_package_files "${REQUIRED_PACKAGE_FILES[@]}"; then
@@ -533,15 +542,6 @@ report_warn() {
   WARNINGS=$((WARNINGS + 1))
 }
 
-check_command() {
-  local label="$1" command_name="$2" hint="$3"
-  if command -v "$command_name" >/dev/null 2>&1; then
-    report_ok "$label: $(command -v "$command_name")"
-  else
-    report_missing "$label: $hint"
-  fi
-}
-
 check_runnable() {
   local label="$1" command_name="$2" hint="$3"
   if ! command -v "$command_name" >/dev/null 2>&1; then
@@ -575,7 +575,7 @@ fi
 
 check_runnable "gprof" "gprof" "install or reinstall binutils"
 check_runnable "c++filt" "c++filt" "install or reinstall binutils"
-check_command "git" "git" "install git"
+check_runnable "git" "git" "install git"
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/slow-code-setup.XXXXXX")"
 printf 'int main(void) { return 0; }\n' > "$TMP_DIR/probe.c"
@@ -634,9 +634,9 @@ if command -v node >/dev/null 2>&1; then
 else
   report_missing "node: install Node.js 22 or newer (https://nodejs.org)"
 fi
-check_command "npm" "npm" "install npm with Node.js (https://nodejs.org)"
-check_command "rustc" "rustc" "install Rust from https://rustup.rs"
-check_command "cargo" "cargo" "install Rust from https://rustup.rs"
+check_runnable "npm" "npm" "install npm with Node.js (https://nodejs.org)"
+check_runnable "rustc" "rustc" "install Rust from https://rustup.rs"
+check_runnable "cargo" "cargo" "install Rust from https://rustup.rs"
 
 section "Conversion secret (not printed):"
 if [ -n "${CODEBUFF_API_KEY:-}" ] || [ -n "${FREEBUFF_API_KEY:-}" ]; then

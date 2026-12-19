@@ -18,16 +18,22 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-section "1/4 Setup self-test"
+section "1/6 Setup self-test"
 (cd "$PACKAGE_DIR" && bash setup.sh --self-test)
 
-section "2/4 Benchmark tests"
+section "2/6 Benchmark tests"
 (cd "$PACKAGE_DIR" && PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -m unittest tests.test_bench -v)
 
-section "3/4 Comment tests"
+section "3/6 Comment tests"
 (cd "$PACKAGE_DIR" && node --test tests/test_comment_pr.mjs)
 
-section "4/4 Workflow checks"
+section "4/6 Conversion tests"
+(cd "$PACKAGE_DIR" && node --test tests/test_convert.mjs)
+
+section "5/6 Setup script tests"
+(cd "$PACKAGE_DIR" && bash tests/test_setup.sh)
+
+section "6/6 Workflow checks"
 (cd "$PACKAGE_DIR" && PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -m unittest tests.test_workflows -v)
 
-printf '\nPre-use check passed: setup self-test, benchmark tests, comment tests and workflow checks.\n'
+printf '\nPre-use check passed: setup self-test, benchmark tests, comment tests, conversion tests, setup script tests and workflow checks.\n'
