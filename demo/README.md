@@ -33,7 +33,7 @@ For the quick pre-use check before using the package on a real repository, run t
 ./pre-use-check.sh
 ```
 
-This runs the setup self-test, benchmark tests, comment tests, conversion tests, open pull request tests, setup script tests, run-demo script tests and workflow checks without changing a real repository. See `.agent/README.md` for details.
+This runs the setup self-test, benchmark tests, comment tests, conversion tests, open pull request tests, setup script tests, run-demo script tests, verify-demo script tests and workflow checks without changing a real repository. See `.agent/README.md` for details.
 
 For a short one-command demo check, run this from the package folder:
 

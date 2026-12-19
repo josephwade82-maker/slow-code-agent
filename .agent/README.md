@@ -17,7 +17,7 @@ The agent package lives in `.agent/` (singular). Freebuff's normal project loade
 
 | Path | Purpose |
 | --- | --- |
-| `pre-use-check.sh` (package root) | One-command pre-use check: runs the setup self-test, benchmark tests, comment tests, conversion tests, open pull request tests, setup script tests, run-demo script tests and workflow checks without changing a real repository. |
+| `pre-use-check.sh` (package root) | One-command pre-use check: runs the setup self-test, benchmark tests, comment tests, conversion tests, open pull request tests, setup script tests, run-demo script tests, verify-demo script tests and workflow checks without changing a real repository. |
 | `setup.sh` (package root; installed as `.agent/setup.sh`) | Copies the agent and workflow files into an existing repository, checks the required tools, and has `--self-test` and `--self-check` modes. |
 | `run-demo.sh` (package root) | Short one-step demo check: copies `demo/` into a temporary git repository, then runs setup, tool check, sample tests, tracker, report check and the tracking-only gate. It removes the temporary repository on exit. With `--preview-comment` (and optional `--top N`), it also prints the compact pull request comment for the demo report without a token or mock server. |
 | `verify-demo.sh` (package root) | Full local check: copies `demo/` into a temporary git repository, then runs setup, doctor, tracker, report, both regression gate modes (enabled pass, controlled failure, tracking-only), demo tests, `pre-use-check.sh` (package tests and the setup self-test) and the demo end-to-end test. The gate check restores the baseline. |
@@ -34,7 +34,7 @@ The agent package lives in `.agent/` (singular). Freebuff's normal project loade
 | `.agent/ci/package.json`, `package-lock.json` | Pinned `@codebuff/sdk` dependency (the headless SDK is still named Codebuff). |
 | `.github/workflows/slow-code-agent.yml` | GitHub Actions workflow: benchmark on PR/push, artifact upload, conversion on manual dispatch. PR comments use the trusted follow-up workflow below. |
 | `.github/workflows/slow-code-agent-comment.yml` | Trusted GitHub follow-up that posts the PR comment for all pull requests from the benchmark artifact. It never runs PR code. |
-| `.github/workflows/package-tests.yml` | Package CI: runs the Python tests, Node tests, setup and run-demo script tests, `setup.sh --self-test`, the demo end-to-end test and `setup.sh --self-check` (which runs `verify-demo.sh`) on every pull request, every push to `main` and manual dispatch. `setup.sh` does not copy this workflow into target repositories. |
+| `.github/workflows/package-tests.yml` | Package CI: runs the Python tests, Node tests, setup, run-demo and verify-demo script tests, `setup.sh --self-test`, the demo end-to-end test and `setup.sh --self-check` (which runs `verify-demo.sh`) on every pull request, every push to `main` and manual dispatch. `setup.sh` does not copy this workflow into target repositories. |
 | `.forgejo/workflows/slow-code-agent.yml` | Forgejo Actions workflow: benchmark on PR/push, report in the job summary and uploaded artifact, conversion on manual dispatch. It does not post PR comments; see the Forgejo limitation under Benchmark job. |
 | `demo/` | Small C, C++ and Objective-C demo project with tests for checking setup, tracking, reports and a conversion request before using a real repository. |
 | `tests/` | Automated package tests for `bench.py`, workflow checks, PR comments, conversion safeguards, setup and the demo end-to-end flow. These stay in the package and are not copied by `setup.sh`. |
@@ -104,7 +104,7 @@ Run this one command from the package folder before you use the package on a rea
 ./pre-use-check.sh
 ```
 
-It runs the setup self-test, the benchmark tests (`tests/test_bench.py`), the comment tests (`tests/test_comment_pr.mjs`), the conversion tests (`tests/test_convert.mjs`), the open pull request tests (`tests/test_open_pr.mjs`), the setup script tests (`tests/test_setup.sh`), the run-demo script tests (`tests/test_run_demo.sh`) and the workflow checks (`tests/test_workflows.py`). It needs Python 3.9+, Node.js 22+ and git. It does not need compilers, an API key or network access, and it does not change a real repository. It exits with code 0 only when all eight checks pass.
+It runs the setup self-test, the benchmark tests (`tests/test_bench.py`), the comment tests (`tests/test_comment_pr.mjs`), the conversion tests (`tests/test_convert.mjs`), the open pull request tests (`tests/test_open_pr.mjs`), the setup script tests (`tests/test_setup.sh`), the run-demo script tests (`tests/test_run_demo.sh`), the verify-demo script tests (`tests/test_verify_demo.sh`) and the workflow checks (`tests/test_workflows.py`). It needs Python 3.9+, Node.js 22+ and git. It does not need compilers, an API key or network access, and it does not change a real repository. It exits with code 0 only when all nine checks pass.
 
 For the full demo run with real compilers, use `./setup.sh --self-check` or `./verify-demo.sh`.
 
@@ -659,6 +659,7 @@ To run the other package checks locally:
 ```bash
 bash tests/test_setup.sh
 bash tests/test_run_demo.sh
+bash tests/test_verify_demo.sh
 bash setup.sh --self-test
 bash tests/test_demo_e2e.sh
 ```
@@ -678,6 +679,7 @@ The Python, Node and setup tests do not need compilers, gprof, an API key, or ou
 - `tests/test_open_pr.mjs` covers opening GitHub and Forgejo pull requests, body file and default body handling, treating an existing pull request (HTTP 422) as success, the permission hint for blocked pull request creation, and missing argument or token failures.
 - `tests/test_setup.sh` covers fresh install, re-run data preservation and workflow updates, positional and current-directory targets, help, missing and non-git targets, repository subfolder rejection, missing package files, `--check` without copying, installed `.agent/setup.sh --check`, failed tool checks that still install files, requirements that fail `--check`, and the Objective-C compiler warning with small fake tools in a temporary folder.
 - `tests/test_run_demo.sh` runs `run-demo.sh` against a stub package and checks all seven step headings, the success output and cleanup after success, a gate failure, an early sample test failure, the compact comment preview output and an invalid `--top` value.
+- `tests/test_verify_demo.sh` runs `verify-demo.sh` against a stub package and checks a full pass with cleanup, gate regression detection, gate failure output checks, baseline restore after failure, and keeping the temporary repository on failure.
 - `tests/test_demo_e2e.sh` runs the shipped demo through setup, sample tests, tracker, report and gate without an API key, and checks cleanup.
 
 The full local end-to-end check is `./setup.sh --self-check` (or `./verify-demo.sh`).

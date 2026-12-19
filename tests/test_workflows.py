@@ -814,6 +814,7 @@ class PackageCIWorkflowTests(unittest.TestCase):
             "node --test tests/test_comment_pr.mjs tests/test_convert.mjs tests/test_open_pr.mjs",
             "bash tests/test_setup.sh",
             "bash tests/test_run_demo.sh",
+            "bash tests/test_verify_demo.sh",
             "bash setup.sh --self-test",
             "bash tests/test_demo_e2e.sh",
             "bash setup.sh --self-check",

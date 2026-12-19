@@ -92,6 +92,7 @@ SELF_CHECK_EXTRA_FILES=(
   "tests/test_open_pr.mjs"
   "tests/test_setup.sh"
   "tests/test_run_demo.sh"
+  "tests/test_verify_demo.sh"
   "tests/test_demo_e2e.sh"
 )
 
