@@ -244,6 +244,110 @@ test('compact mode shows all rows without a hidden-row note when rows fit', asyn
   assert.ok(!body.includes('Showing the top'), body)
 })
 
+test('rejects an unknown compact comment mode with a clear failure', async (t) => {
+  const result = await runComment(t, {
+    report: buildReport({ rowCount: 3 }),
+    config: { pr_comment_mode: 'brief' },
+  })
+  assert.equal(result.code, 1)
+  assert.match(
+    result.stderr,
+    /pr_comment_mode must be 'full' or 'compact', got 'brief'\./,
+  )
+  assert.deepEqual(result.requests, [])
+})
+
+test('rejects a non-positive compact row limit with a clear failure', async (t) => {
+  for (const value of [0, -2, 'many']) {
+    const result = await runComment(t, {
+      report: buildReport({ rowCount: 3 }),
+      config: { pr_comment_mode: 'compact', pr_comment_top_n: value },
+    })
+    assert.equal(result.code, 1, `value ${value}: ${result.stderr}`)
+    assert.match(
+      result.stderr,
+      new RegExp(`pr_comment_top_n must be a positive integer, got '${value}'\\.`),
+    )
+    assert.deepEqual(result.requests, [], `value ${value}`)
+  }
+})
+
+test('--preview prints a compact comment from config without calling the API', async (t) => {
+  const result = await runComment(t, {
+    report: buildReport({
+      rowCount: 12,
+      newHotspots: '`id1`, `id2`',
+      regressions: ['- Regression: `func_rank_1` (`id1`) is +40.0% versus the previous seen run.'],
+      notes: '- Warning: hidden in compact mode',
+    }),
+    config: { pr_comment_mode: 'compact', pr_comment_top_n: 3 },
+    args: ['--preview'],
+    env: { TOKEN: '', REPOSITORY: '', PR_NUMBER: '' },
+  })
+  assert.equal(result.code, 0, result.stderr)
+  assert.deepEqual(result.requests, [])
+  for (const text of [
+    MARKER,
+    '## Slow-code hotspots (compact)',
+    'New hotspots: `id1`, `id2`',
+    '- Regression: `func_rank_1`',
+    '### Top 3 slowest rows',
+    'func_rank_3',
+    '_Showing the top 3 of 12 rows. See the full report for the complete table._',
+    'Full report: `.agent/state/HOTSPOTS.md`.',
+  ]) {
+    assert.ok(result.stdout.includes(text), `missing ${text}\n${result.stdout}`)
+  }
+  for (const text of ['func_rank_4', 'func_rank_12', '## Notes', '- Warning:']) {
+    assert.ok(!result.stdout.includes(text), `unexpected ${text}\n${result.stdout}`)
+  }
+  assert.ok(!result.stdout.includes('created sticky'), result.stdout)
+})
+
+test('--preview honors COMMENT_MODE and COMMENT_TOP_N environment overrides', async (t) => {
+  const result = await runComment(t, {
+    report: buildReport({ rowCount: 5, notes: '- Warning: hidden in compact mode' }),
+    config: { pr_comment_mode: 'full', pr_comment_top_n: 10 },
+    env: { COMMENT_MODE: 'compact', COMMENT_TOP_N: '2' },
+    args: ['--preview'],
+  })
+  assert.equal(result.code, 0, result.stderr)
+  assert.deepEqual(result.requests, [])
+  for (const text of [
+    '## Slow-code hotspots (compact)',
+    '### Top 2 slowest rows',
+    'func_rank_2',
+    '_Showing the top 2 of 5 rows. See the full report for the complete table._',
+  ]) {
+    assert.ok(result.stdout.includes(text), `missing ${text}\n${result.stdout}`)
+  }
+  for (const text of ['func_rank_3', '## Notes', '- Warning:']) {
+    assert.ok(!result.stdout.includes(text), `unexpected ${text}\n${result.stdout}`)
+  }
+})
+
+test('--preview honors --mode and --top command-line overrides', async (t) => {
+  const result = await runComment(t, {
+    report: buildReport({ rowCount: 6, notes: '- Warning: hidden in compact mode' }),
+    config: { pr_comment_mode: 'full', pr_comment_top_n: 9 },
+    env: { COMMENT_MODE: 'full', COMMENT_TOP_N: '8' },
+    args: ['--preview', '--mode', 'compact', '--top', '4'],
+  })
+  assert.equal(result.code, 0, result.stderr)
+  assert.deepEqual(result.requests, [])
+  for (const text of [
+    '## Slow-code hotspots (compact)',
+    '### Top 4 slowest rows',
+    'func_rank_4',
+    '_Showing the top 4 of 6 rows. See the full report for the complete table._',
+  ]) {
+    assert.ok(result.stdout.includes(text), `missing ${text}\n${result.stdout}`)
+  }
+  for (const text of ['func_rank_5', '## Notes', '- Warning:']) {
+    assert.ok(!result.stdout.includes(text), `unexpected ${text}\n${result.stdout}`)
+  }
+})
+
 test('sanitizes untrusted report text in comments', async (t) => {
   const result = await runComment(t, {
     report: buildReport({

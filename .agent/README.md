@@ -494,6 +494,8 @@ The comment still includes the **Regression gate** section when the gate is enab
 
 You can override the config for one run with `COMMENT_MODE=compact`, `COMMENT_TOP_N=5`, or `--mode compact --top 5` on `node .agent/ci/comment-pr.mjs`. On GitHub, the trusted comment workflow checks out `.agent/config.json` from the default branch, so merge the setting to the default branch before you expect compact comments on pull requests. The Forgejo benchmark workflow does not post pull request comments; see the Forgejo limitation under Benchmark job.
 
+To print the comment body without calling GitHub or Forgejo, run `node .agent/ci/comment-pr.mjs --preview`. Preview reads the report and comment settings, but it does not need a token, a repository name or a pull request number.
+
 ### Optional regression gate
 
 The gate is **off by default**. With `regression_gate: false`, benchmark runs only track and report regressions; they never fail the benchmark job for a regression.

@@ -22,6 +22,7 @@
  *   CONFIG            config file for comment settings (default .agent/config.json); or --config
  *   COMMENT_MODE      full (default) or compact; or --mode. Config: pr_comment_mode
  *   COMMENT_TOP_N     rows shown in compact mode (default 10); or --top. Config: pr_comment_top_n
+ *   --preview         print the comment body to stdout without calling GitHub or Forgejo
  */
 
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
@@ -353,12 +354,11 @@ async function main() {
     args['missing-report'] === true || envFlag(process.env.MISSING_REPORT)
   const token = process.env.TOKEN || process.env.GITHUB_TOKEN || process.env.FORGEJO_TOKEN || ''
 
+  const preview = args.preview === true
   let api
   let prNumber
   let body
   try {
-    api = resolveApi(provider, token)
-    prNumber = resolvePullRequest(args)
     const runUrl = args['run-url'] || process.env.RUN_URL
     if (missingReport) {
       body = buildMissingReportBody(runUrl)
@@ -371,6 +371,12 @@ async function main() {
       const settings = loadCommentSettings(args)
       body = buildCommentBody(report, runUrl, settings)
     }
+    if (preview) {
+      process.stdout.write(body)
+      return
+    }
+    api = resolveApi(provider, token)
+    prNumber = resolvePullRequest(args)
   } catch (error) {
     if (error instanceof CommentError) fail(error.message)
     throw error
