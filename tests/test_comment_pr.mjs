@@ -1,0 +1,214 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const SCRIPT = path.join(ROOT, '.agent', 'ci', 'comment-pr.mjs')
+const MARKER = '<!-- slow-code-agent:hotspots -->'
+
+function buildReport({ rowCount = 5, newHotspots = '', regressions = [], gate = '', notes = '' } = {}) {
+  const rows = Array.from({ length: rowCount }, (_, index) => {
+    const rank = index + 1
+    return (
+      `| ${rank} | \`id${rank}\` | \`bench\` | \`func_rank_${rank}\` | \`bench.c:${rank}\` ` +
+      '| 0.100 | 10.00% | 1 | new | open |'
+    )
+  }).join('\n')
+  const sections = [
+    '# Slow-code hotspots',
+    '',
+    '- Run: `run1` (ok) at 2026-01-01T00:00:00Z',
+    '- Commit: `abc` on `main`',
+    '- Total sampled self time: **1.00 s** across 1 target(s)',
+    `- Tracked hotspots: **${rowCount}** total, **${rowCount}** seen in this run`,
+    '',
+    '## Slowest functions in this run',
+    '',
+    '| Rank | ID | Target | Function | Location | Self time (s) | Share | Calls | vs previous seen run | Status |',
+    '| ---: | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |',
+    rows,
+    '',
+  ]
+  if (newHotspots) sections.push(`New hotspots: ${newHotspots}`, '')
+  if (regressions.length > 0) sections.push(...regressions, '')
+  if (gate) sections.push(gate, '')
+  sections.push('## Targets', '', '| Target | Status |', '| --- | --- |', '| `bench` | ok |', '')
+  if (notes) sections.push('## Notes', '', notes, '')
+  return sections.join('\n')
+}
+
+async function runComment(t, { report, config = {}, env = {}, existingComments = [], getStatus = 200 }) {
+  const work = mkdtempSync(path.join(tmpdir(), 'comment-pr-test-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const reportPath = path.join(work, 'HOTSPOTS.md')
+  const configPath = path.join(work, 'config.json')
+  writeFileSync(reportPath, report)
+  writeFileSync(configPath, JSON.stringify(config))
+
+  const requests = []
+  const server = http.createServer((req, res) => {
+    if (req.method === 'GET') {
+      res.writeHead(getStatus, { 'Content-Type': 'application/json' })
+      if (getStatus === 200) {
+        res.end(JSON.stringify(existingComments))
+      } else {
+        res.end(JSON.stringify({ message: 'Resource not accessible by integration' }))
+      }
+      return
+    }
+    let raw = ''
+    req.on('data', (chunk) => {
+      raw += chunk
+    })
+    req.on('end', () => {
+      const payload = raw ? JSON.parse(raw) : {}
+      requests.push({ method: req.method, url: req.url, payload })
+      res.writeHead(req.method === 'POST' ? 201 : 200, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          id: req.method === 'POST' ? 99 : 42,
+          html_url: 'http://example.test/comment',
+        }),
+      )
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+
+  const child = spawn(process.execPath, [SCRIPT], {
+    cwd: work,
+    env: {
+      ...process.env,
+      TOKEN: 'test-token',
+      REPOSITORY: 'owner/repo',
+      PR_NUMBER: '1',
+      REPORT: reportPath,
+      CONFIG: configPath,
+      GITHUB_STEP_SUMMARY: '',
+      GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
+      ...env,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let stdout = ''
+  let stderr = ''
+  child.stdout.on('data', (chunk) => {
+    stdout += chunk
+  })
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk
+  })
+  const code = await new Promise((resolve) => child.on('close', resolve))
+  return { code, stdout, stderr, requests }
+}
+
+test('creates a sticky comment when none exists', async (t) => {
+  const result = await runComment(t, {
+    report: buildReport({ rowCount: 4 }),
+    config: { pr_comment_mode: 'full' },
+  })
+  assert.equal(result.code, 0, result.stderr)
+  assert.deepEqual(
+    result.requests.map((request) => request.method),
+    ['POST'],
+  )
+  const created = result.requests[0]
+  assert.match(created.url, /\/repos\/owner\/repo\/issues\/1\/comments$/)
+  assert.ok(created.payload.body.startsWith(MARKER))
+  assert.match(created.payload.body, /func_rank_4/)
+  assert.match(result.stdout, /created sticky hotspot comment on PR #1/)
+})
+
+test('updates the existing sticky comment instead of adding another', async (t) => {
+  const result = await runComment(t, {
+    report: buildReport({ rowCount: 3 }),
+    config: { pr_comment_mode: 'full' },
+    existingComments: [
+      { id: 7, body: 'another comment' },
+      { id: 42, body: `${MARKER}\nold hotspot table` },
+    ],
+  })
+  assert.equal(result.code, 0, result.stderr)
+  assert.deepEqual(
+    result.requests.map((request) => request.method),
+    ['PATCH'],
+  )
+  const updated = result.requests[0]
+  assert.match(updated.url, /\/repos\/owner\/repo\/issues\/comments\/42$/)
+  assert.ok(updated.payload.body.startsWith(MARKER))
+  assert.match(updated.payload.body, /func_rank_3/)
+  assert.ok(!updated.payload.body.includes('old hotspot table'))
+  assert.match(result.stdout, /updated sticky hotspot comment on PR #1/)
+})
+
+test('compact mode shows new hotspots, regressions and the top N rows only', async (t) => {
+  const report = buildReport({
+    rowCount: 12,
+    newHotspots: '`id1`, `id2`',
+    regressions: [
+      '- Regression: `func_rank_1` (`id1`) is +40.0% versus the previous seen run.',
+      '- Regression: `func_rank_2` (`id2`) is +25.0% versus the previous seen run.',
+    ],
+    gate: '## Regression gate\n\n**FAILED**: The regression gate is on.',
+    notes: '- Warning: hidden in compact mode',
+  })
+  const result = await runComment(t, {
+    report,
+    config: { pr_comment_mode: 'compact', pr_comment_top_n: 3 },
+  })
+  assert.equal(result.code, 0, result.stderr)
+  const body = result.requests[0].payload.body
+  for (const text of [
+    '## Slow-code hotspots (compact)',
+    '### New hotspots',
+    'New hotspots: `id1`, `id2`',
+    '### Regressions',
+    '- Regression: `func_rank_1`',
+    '### Top 3 slowest rows',
+    'func_rank_3',
+    'Showing the top 3 of 12 rows',
+    '## Regression gate',
+    '**FAILED**',
+    'Full report: `.agent/state/HOTSPOTS.md`.',
+  ]) {
+    assert.ok(body.includes(text), `missing ${text}\n${body}`)
+  }
+  for (const text of ['func_rank_4', 'func_rank_12', '## Targets', '## Notes', '- Run:']) {
+    assert.ok(!body.includes(text), `unexpected ${text}\n${body}`)
+  }
+})
+
+test('sanitizes untrusted report text in comments', async (t) => {
+  const result = await runComment(t, {
+    report: buildReport({
+      rowCount: 1,
+      notes:
+        '- Warning: <img src=x onerror=alert(1)> [click](https://evil.test) https://bare.test/path @user ![pic](https://evil.test/x.png)',
+    }),
+    config: { pr_comment_mode: 'full' },
+  })
+  assert.equal(result.code, 0, result.stderr)
+  const body = result.requests[0].payload.body
+  assert.ok(!body.includes('<img'))
+  assert.ok(body.includes('&lt;img'))
+  assert.ok(!body.includes('](https://evil.test'))
+  assert.ok(body.includes('https[:]//bare.test/path'))
+  assert.ok(body.includes('@\u200buser'))
+})
+
+test('soft-fail skips the comment when the token is read-only', async (t) => {
+  const result = await runComment(t, {
+    report: buildReport({ rowCount: 1 }),
+    config: { pr_comment_mode: 'full' },
+    env: { SOFT_FAIL: 'true' },
+    getStatus: 403,
+  })
+  assert.equal(result.code, 0, result.stderr)
+  assert.deepEqual(result.requests, [])
+  assert.match(result.stderr, /skipped the PR comment/)
+})

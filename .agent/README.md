@@ -1,0 +1,424 @@
+# Slow-code benchmark agent (C / C++ / Objective-C)
+
+This package benchmarks C, C++ and Objective-C code, records the slowest functions across runs, and converts selected hotspots to Rust when a user asks for it.
+
+It has two parts:
+
+- **Deterministic benchmark tracker** (`scripts/bench.py`): compiles targets with `-pg -g`, runs them, reads `gprof` output, and updates `.agent/state/hotspots.json` and `.agent/state/HOTSPOTS.md`. It runs in CI without an API key and without AI cost.
+- **Freebuff agent** (`agents/cpp-rust-benchmarker.ts` + `ci/convert.mjs`): reads the registry, plans and performs a safe Rust conversion when requested. It runs the conversion's test commands and a fresh benchmark with a trusted copy of `bench.py`, requires every target to build and run, and marks only verified conversions. CI then opens a pull request.
+
+New here? Follow [Try the demo project](#try-the-demo-project) to run one small C, C++ and Objective-C sample before you configure real targets.
+
+The agent package lives in `.agent/` (singular), as requested. Freebuff's normal project loader reads `.agents/` (plural), so the CI runner loads `.agent/agents` explicitly instead of moving the agent.
+
+## Files
+
+| Path | Purpose |
+| --- | --- |
+| `setup.sh` (package root; installed as `.agent/setup.sh`) | Copies the agent and workflow files into an existing repository, checks the required tools, and has a `--self-test` mode. |
+| `.agent/agents/cpp-rust-benchmarker.ts` | Freebuff custom agent definition and conversion rules. |
+| `.agent/config.json` | Benchmark targets, flags, thresholds and discovery settings. |
+| `.agent/scripts/bench.py` | Check setup (`doctor`), build, profile, parse, track, gate, select and mark hotspots. Python 3.9+, standard library only. |
+| `.agent/state/hotspots.json` | Hotspot registry with scores, history, regressions and conversion status. Commit this file. |
+| `.agent/state/HOTSPOTS.md` | Human-readable report generated from the registry. Commit this file. |
+| `.agent/ci/convert.mjs` | Headless Freebuff run for a conversion request, with post-run validation. |
+| `.agent/ci/open-pr.mjs` | Opens the pull request on GitHub or Forgejo through the REST API. |
+| `.agent/ci/comment-pr.mjs` | Posts or updates the sticky slowest-code table comment on a pull request. Used by the GitHub trusted comment workflow; supports GitHub and Forgejo APIs for manual use. Supports full and compact comment modes. |
+| `.agent/ci/package.json`, `package-lock.json` | Pinned `@codebuff/sdk` dependency (the headless SDK is still named Codebuff). |
+| `.github/workflows/slow-code-agent.yml` | GitHub Actions workflow: benchmark on PR/push, PR hotspot comment, conversion on manual dispatch. |
+| `.github/workflows/slow-code-agent-comment.yml` | Trusted GitHub follow-up that posts the PR comment for all pull requests from the benchmark artifact. It never runs PR code. |
+| `.forgejo/workflows/slow-code-agent.yml` | Forgejo Actions workflow: benchmark on PR/push, report in the job summary, conversion on manual dispatch. It does not post PR comments; see the Forgejo limitation under Benchmark job. |
+| `demo/` | Small C, C++ and Objective-C demo project with tests for checking setup, tracking, reports and a conversion request before using a real repository. |
+| `tests/` | Automated package tests for `bench.py` and `comment-pr.mjs`. These stay in the package and are not copied by `setup.sh`. |
+
+The agent and its state are inside `.agent/`. The workflow files must be in `.github/workflows/` and `.forgejo/workflows/` because GitHub and Forgejo only read workflows from those paths.
+
+## Requirements
+
+- Linux CI runner (the included workflows use Ubuntu via `ubuntu-latest` or `node:24-bookworm`).
+- `python3` 3.9 or newer.
+- `gcc`, `g++`, `gobjc` (Objective-C), `gobjc++` (Objective-C++), `binutils` (`gprof`, `c++filt`).
+- Rust toolchain (`rustc`, `cargo`) for conversions. It is installed by the conversion job.
+- Node.js 22 or newer for conversions and the CI comment helper. CI runners provide it.
+- A Freebuff/Codebuff API key for conversions only.
+
+Ubuntu packages:
+
+```bash
+sudo apt-get update
+sudo apt-get install --yes --no-install-recommends gcc g++ gobjc gobjc++ binutils
+```
+
+On macOS, use a compiler and `gprof` that support `-pg`. The included CI workflows target Linux.
+
+## Install with the setup script
+
+Run the script from the package folder (the folder that contains `.agent/`, `.github/`, `.forgejo/` and `setup.sh`):
+
+```bash
+chmod +x setup.sh
+./setup.sh --repo /path/to/your/repository
+```
+
+You can also call `/path/to/package/setup.sh` from inside the target repository without `--repo`; the default target is the current directory. A single positional path works too: `./setup.sh /path/to/your/repository`. The target must already be a git repository.
+
+The script does these things:
+
+1. Checks the required tools and prints install hints for anything missing. It checks Python 3.9+, `git`, Node.js 22+, `npm`, `rustc` and `cargo`. It compiles and links small `-pg` probes with `gcc` and `g++` for C, C++ and Objective-C, checks that `gprof` and `c++filt` actually run, and warns when Objective-C++ (for `.mm` files) or an API key is missing. A broken tool fails the check instead of passing on its name alone.
+2. Checks that every shipped runtime file exists in the package before copying.
+3. Copies `.agent/` and all workflow files into the target repository. It also copies itself to `.agent/setup.sh` so the target can check tools later.
+4. Reports which files were added, updated, kept or already up to date.
+5. Runs `python3 .agent/scripts/bench.py doctor` in the target repository. This checks the compiler probes, `gprof`, config and benchmark targets. If it fails, the files remain installed but the script exits with code 1 and prints how to run the doctor again.
+
+On a first install, the script adds all files. On a later run it keeps the existing `.agent/config.json`, `.agent/state/hotspots.json`, `.agent/state/HOTSPOTS.md` and `.agent/.gitignore`, and adds them if they are missing. Other managed files, `.agent/setup.sh` and the workflows are updated to the package version.
+
+The script exits with code 1 when a required tool is missing or when the project check fails. It still copies the files, so you can install tools or fix the project setup and run it again. A missing API key or missing `gobjc++` is a warning, not a failure.
+
+Check tools without copying files:
+
+```bash
+# From the package folder:
+./setup.sh --check
+
+# From an installed repository:
+./.agent/setup.sh --check
+```
+
+`--check` only checks the tools. It does not copy files or run the project `bench.py doctor` check.
+
+Set `CODEBUFF_API_KEY` (or `FREEBUFF_API_KEY`) in your shell to silence the API key warning. CI jobs use the repository secret instead.
+
+### Test setup.sh before using a real repository
+
+Run the setup self-test from the package folder:
+
+```bash
+./setup.sh --self-test
+```
+
+It works in a temporary folder and uses small fake tools, so it does not need compilers or Rust and does not change a real repository. It checks:
+
+- A fresh install adds the agent, scripts and workflow files and runs `bench.py doctor` successfully.
+- A second install keeps existing config and state data, updates changed managed files, and runs `bench.py doctor` again.
+- An install into a project with no benchmark targets runs `doctor` and exits with code 1.
+- `--check` passes with working tools, for both the package script and the installed `.agent/setup.sh`.
+- `--check` fails for a broken `gprof`, a broken `c++filt`, and a C compiler that cannot link a `-pg` probe.
+- An install with a broken tool still copies the files and exits with code 1.
+
+It exits with code 0 when all cases pass and code 1 when any case fails. It deletes the temporary folder when it finishes.
+
+### Manual install
+
+If you prefer to copy files by hand:
+
+1. Copy `.agent/`, `.github/workflows/slow-code-agent.yml`, `.github/workflows/slow-code-agent-comment.yml` and `.forgejo/workflows/slow-code-agent.yml` into the repository. Commit them.
+2. Add the `CODEBUFF_API_KEY` repository secret. The SDK package is `@codebuff/sdk`; create a key at <https://www.codebuff.com/api-keys>. The conversion job reads `CODEBUFF_API_KEY` (or `FREEBUFF_API_KEY` if you prefer that name). The benchmark job does not use this secret.
+3. Make sure the workflow token can write repository contents and open pull requests. The GitHub conversion job sets `contents: write` and `pull-requests: write`; the benchmark job has read-only access. On GitHub, also enable **Settings > Actions > General > “Allow GitHub Actions to create and approve pull requests”**. Without this setting, GitHub rejects PR creation by `GITHUB_TOKEN`. For Forgejo, the automatic workflow token must be allowed to push the conversion branch and create pull requests.
+4. Choose your benchmark targets (next section). Then run the workflow once, or run `python3 .agent/scripts/bench.py run` locally.
+
+If your default branch is not `main`, change the `push.branches` list in both benchmark workflows (`slow-code-agent.yml` on GitHub and Forgejo).
+
+## Try the demo project
+
+`demo/` contains a small standalone project with one C, one C++ and one Objective-C benchmark sample, plus tests. The samples have `main()` under `bench/`, so the default automatic target discovery finds all three. You do not need to configure targets first. The setup script does not copy the demo into a target repository.
+
+Run these steps from the package folder (the folder that contains `setup.sh`, `.agent/`, `.github/`, `.forgejo/` and `demo/`):
+
+```bash
+# 1. Make a temporary git repository from the demo files.
+rm -rf /tmp/slow-code-demo
+cp -R demo /tmp/slow-code-demo
+cd /tmp/slow-code-demo
+git init
+git checkout -b main
+git add .
+git commit -m "Add demo benchmark"
+
+# 2. Install the agent into the demo repository.
+cd /path/to/package
+./setup.sh --repo /tmp/slow-code-demo
+
+# 3. Check tools, run the demo tests, and run the tracker and report.
+cd /tmp/slow-code-demo
+python3 .agent/scripts/bench.py doctor
+sh tests/run_tests.sh
+python3 .agent/scripts/bench.py run --repo-root .
+python3 .agent/scripts/bench.py list --repo-root .
+```
+
+`bench.py run` builds, runs and profiles all three samples, then writes `.agent/state/hotspots.json` and `.agent/state/HOTSPOTS.md`. You should see `slow_c`, `slow_cpp` and `slow_objc` in the report. You can also run `python3 .agent/scripts/bench.py gate` to check the regression gate; it stays in tracking-only mode until you set `regression_gate` to `true` in `.agent/config.json`.
+
+If `setup.sh` reports missing tools, install them from [Requirements](#requirements) and run it again. The Objective-C sample needs `gobjc`; the tracker works without Rust, but a conversion needs the Rust toolchain in the CI job.
+
+To try a conversion request:
+
+1. Commit the installed agent files and push the repository to a test repository on GitHub or Forgejo:
+
+```bash
+git add .agent .github .forgejo
+git commit -m "Install slow-code benchmark agent"
+git remote add origin <your-test-repository-url>
+git push -u origin main
+```
+
+2. Add the `CODEBUFF_API_KEY` repository secret and allow pull request creation. See [Manual install](#manual-install) and the [conversion job](#conversion-job-user-request-only) steps.
+3. Wait for the first benchmark workflow on `main` to finish and commit the tracking state.
+4. Open **Actions > Slow-code benchmark agent > Run workflow**, choose `main`, set `convert` to `top`, and start the run.
+5. Check the new `agent/rust-convert-...` branch and pull request for the Rust change, tests and benchmark summary.
+
+See [demo/README.md](../demo/README.md) for extra checks, including the optional regression gate failure test.
+
+## Configure benchmark targets
+
+`bench.py` profiles at function level and records file and line when available. gprof needs instrumented code, so every target must be compiled and linked with `-pg` and compiled with `-g`.
+
+### Option A: explicit targets (recommended)
+
+Set `targets` in `.agent/config.json`. When `targets` is not empty, auto-discovery is not used.
+
+```json
+{
+  "targets": [
+    {
+      "name": "parser-bench",
+      "sources": ["bench/parser_bench.c", "src/parser.c"],
+      "runs": 3
+    },
+    {
+      "name": "engine-bench",
+      "build": "cmake -S . -B .agent/build/engine-cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_FLAGS='-O2 -g -pg' -DCMAKE_CXX_FLAGS='-O2 -g -pg' -DCMAKE_EXE_LINKER_FLAGS='-pg' && cmake --build .agent/build/engine-cmake --target engine_bench -j 2",
+      "binary": ".agent/build/engine-cmake/engine_bench",
+      "run_cwd": ".",
+      "runs": 3
+    }
+  ]
+}
+```
+
+Target fields:
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Unique target name. Appears in the registry and report. |
+| `sources` | Source files compiled and linked directly by `bench.py`. Relative to the repository root. |
+| `build` | Optional shell command. Use it for Make, CMake, Meson or an existing build system. It must produce an instrumented binary at `binary`. `.agent/build/<safe-name>/` is emptied before the build runs. |
+| `binary` | Path to the executable (required with `build`; default with `sources` is `.agent/build/<safe-name>/<safe-name>`). |
+| `run` | Optional shell command. Default: run the binary. If set, it must run the instrumented binary and let it exit normally so `gmon.out` is written. |
+| `run_cwd` | Working directory for the run, relative to the repository root. Default: repository root. |
+| `runs` | Number of benchmark executions to average. Default: top-level `runs` (1). |
+| `cflags`, `ldflags` | Extra flags appended to the top-level flags for this target. |
+| `include_dirs` | Extra include directories for this target. The repository root is always included. |
+| `compiler`, `linker` | Optional compiler/linker overrides. |
+| `language` | Optional language override when a source extension is not enough: `c`, `cpp`, `objc` or `objcpp`. |
+| `env` | Extra environment variables for the run. |
+| `timeout_seconds`, `build_timeout_seconds` | Per-target limits. |
+
+Top-level `cflags` replaces the defaults, so include `-O2 -g -pg` if you change it. For a custom `build`, make sure compile **and** link flags include `-pg`, and compile with `-g`.
+
+### Option B: auto-discovery
+
+Leave `targets` as `[]` and keep `auto_discover: true`. `bench.py` scans `bench/`, `benchmarks/` and `perf/`, plus files whose names match `benchmark_name_pattern`, and treats every C/C++/Objective-C file with `main()` as a standalone benchmark. If a benchmark needs helper files or libraries, that auto target will fail; add an explicit target for it instead.
+
+Auto-discovered targets that fail to build or link are listed as warnings and skipped. Explicit targets that fail make `bench.py run` exit with code 1.
+
+### Other settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `runs` | `1` | Default executions per target. Use 3 or more for stable tracking. |
+| `top_n` | `25` | Maximum hotspots stored per target per run. |
+| `max_history` | `30` | History points kept per hotspot. |
+| `regression_percent` | `20.0` | Percent increase that marks a hotspot as regressed. |
+| `regression_min_seconds` | `0.05` | Ignore regressions below this self time. |
+| `regression_gate` | `false` | When `true`, the benchmark job fails if a tracked hotspot regresses beyond the thresholds. `false` keeps tracking-only mode. |
+| `pr_comment_mode` | `full` | Sticky pull request comment style: `full` shows the full report sections, `compact` shows only new hotspots, regressions and the top N rows. |
+| `pr_comment_top_n` | `10` | Number of slowest-function rows shown in compact pull request comments. |
+| `exclude_dirs` | common build/vendor dirs | Directories skipped by discovery and source lookup. |
+| `benchmark_paths`, `benchmark_name_pattern` | `bench`, `benchmarks`, `perf` | Auto-discovery locations and name rule. |
+| `max_scan_files` | `5000` | Limit for source lookup used to resolve function locations. |
+
+### Workload size
+
+`gprof` samples about every 0.01 seconds. Use a workload that takes at least **0.5–1 second per run** so rankings and trends are stable. Short runs can produce large percent changes from one sample. `runs: 3` also helps.
+
+## How profiling works and what it records
+
+1. `bench.py` builds the target with `-O2 -g -pg` (or runs the configured build command).
+2. It runs the benchmark. `GMON_OUT_PREFIX` sends profile data to `.agent/build/<target>/`; a plain `gmon.out` in the run directory is also accepted.
+3. It reads the flat profile with `gprof -b -p -l`. If line mode fails (some binutils versions fail on C++ binaries), it falls back to `gprof -b -p` and finds the source file and definition line by searching source files.
+4. Entries are merged per function and source file. Timings are averaged across `runs`.
+5. For each hotspot, the registry stores:
+   - `id`: stable hash of target + function + file.
+   - `target`, `function`, `language`, `file`, `line`, `file_source` (`gprof-line`, `source-search` or `unresolved`).
+   - `self_seconds`, `percent` (share of that target's sampled self time), `calls`.
+   - `first_seen`, `last_seen`, `runs_seen`, `last_rank`, `last_run_id`.
+   - `history`: recent run points, used for trends and regressions.
+   - `status`: `open`, `converted` or `ignored`; `converted` holds the note, pull request and commit when provided.
+6. Functions that are inlined away, never sampled, or lack symbols may not appear. A hotspot with `unresolved` location needs `code_search` (the agent does this). C++ line mode can report `source-search` instead of `gprof-line`.
+
+`HOTSPOTS.md` shows the current run, its targets, new hotspots, regressions, tracked hotspots not seen in the current run, and the conversion command.
+
+## Run locally
+
+```bash
+# Check compilers, gprof, config and targets; builds each target but does not run it
+python3 .agent/scripts/bench.py doctor
+
+# Build, run and profile; update .agent/state/
+python3 .agent/scripts/bench.py run
+
+# Check the regression gate against the latest run (exit 1 when it fails)
+python3 .agent/scripts/bench.py gate
+
+# Show hotspots from the latest run
+python3 .agent/scripts/bench.py list
+
+# Resolve a selector to JSON (used by the conversion runner)
+python3 .agent/scripts/bench.py select --request top --json
+python3 .agent/scripts/bench.py select --request 1,3 --json
+python3 .agent/scripts/bench.py select --request slow_c --json
+
+# Mark a hotspot after a manual conversion
+python3 .agent/scripts/bench.py mark --id <hotspot-id> --status converted --note "manual conversion"
+
+# Mark it open again
+python3 .agent/scripts/bench.py mark --id <hotspot-id> --status open
+```
+
+Selectors: `top`, `top:N`, ranks (`1`, `1,3`, `1-3`), hotspot ID (full or unique prefix of 4+ characters), function name, `target:function`, or `all`.
+
+### Preflight check (doctor)
+
+Run `bench.py doctor` before you push or start the benchmark to catch setup problems early. It does not change the registry or run the benchmarks. It checks:
+
+- **Config:** the JSON file loads and the values are valid. If the file is missing, it warns and uses the built-in defaults. It also prints whether the regression gate is on or off.
+- **Compilers:** each configured compiler exists and can compile and link a small `-pg` probe for C, C++, Objective-C and Objective-C++. Objective-C++ (`objcpp`) is optional and only gives a warning unless a target uses `.mm` or `language: "objcpp"`.
+- **Tools:** `gprof` exists and runs. A missing `c++filt` gives a warning only.
+- **Targets:** explicit or auto-discovered targets resolve, direct-compiled targets use `-pg` and `-g`, and every target builds. Custom build commands run, but the doctor cannot check their flags; it prints a warning.
+
+The doctor exits with code 0 when all required checks pass and 1 when any check fails. Warnings do not fail it. A failed target prints the start of the error and the compile log path under `.agent/build/`. If an auto-discovered target fails to build, add an explicit target in `.agent/config.json`. The CI benchmark job runs the same `doctor` command before the tracker, so setup errors fail early with a clear message.
+
+## CI/CD behavior
+
+### Benchmark job
+
+Runs on pull requests, pushes to `main`, and manual dispatch with an empty `convert` field.
+
+- Before the tracker, the benchmark job runs `python3 .agent/scripts/bench.py doctor`. It checks compilers, gprof, config and targets. A failed check stops the job early with a clear message before the benchmark runs.
+- No API key or AI call is used. The benchmark job has read-only repository access and checks out with `persist-credentials: false`.
+- The report goes to the job log and step summary. GitHub stages the registry, report and build/run logs in `slow-code-artifact/` and uploads that directory as the artifact. The staging directory avoids hidden-file exclusion and makes artifact paths predictable.
+- On GitHub pull requests, only the trusted `slow-code-agent-comment.yml` workflow posts the sticky comment. It runs on the default branch after the benchmark workflow completes, downloads the report artifact, resolves the PR number from the workflow run API, sanitizes report text, and creates or updates one comment. It never checks out or runs PR code. This follow-up workflow must be on the default branch before it can run.
+- On Forgejo, the benchmark job does not post pull request comments. Forgejo does not support `workflow_run`, and Forgejo Actions cannot download artifacts from another workflow run. Posting from the PR run would run PR workflow code, and a `pull_request_target` workflow cannot read the report without running untrusted PR code with a write token. The report stays in the job summary and log. For automatic trusted pull request comments, use the GitHub workflow or post the report manually.
+- On GitHub, a separate `record` job with `contents: write` commits `.agent/state/hotspots.json` and `.agent/state/HOTSPOTS.md` on the default branch when they changed and the benchmark job passed. Forgejo commits them from the benchmark job on the default branch after the regression gate step passes.
+- A guard skips the commit if the current HEAD is already the tracking commit, so runners that trigger workflows for token-authored pushes do not loop.
+- On PRs the state is not committed. If branch protection blocks bot commits on the default branch, remove the commit step or allow the bot to bypass protection.
+
+### Compact pull request comments
+
+By default, the sticky pull request comment shows the full slowest-functions table, metadata, regression gate section and notes. For large reports, set this in `.agent/config.json`:
+
+```json
+"pr_comment_mode": "compact",
+"pr_comment_top_n": 10
+```
+
+Compact mode shows only:
+
+- New hotspots in the latest run, or a line that says there are none.
+- Regressions in the latest run, or a line that says there are none.
+- The top `pr_comment_top_n` rows of the slowest-functions table, with a note that says how many rows were hidden.
+
+The comment still includes the **Regression gate** section when the gate is enabled, and it keeps the link to the full report. The full table, targets, other tracked hotspots and notes stay in `.agent/state/HOTSPOTS.md`, the job summary and the uploaded artifact.
+
+You can override the config for one run with `COMMENT_MODE=compact`, `COMMENT_TOP_N=5`, or `--mode compact --top 5` on `node .agent/ci/comment-pr.mjs`. On GitHub, the trusted comment workflow checks out `.agent/config.json` from the default branch, so merge the setting to the default branch before you expect compact comments on pull requests. The Forgejo benchmark workflow does not post pull request comments; see the Forgejo limitation under Benchmark job.
+
+### Optional regression gate
+
+The gate is **off by default**. With `regression_gate: false`, benchmark runs only track and report regressions; they never fail the benchmark job for a regression.
+
+Set `"regression_gate": true` in `.agent/config.json` to fail the benchmark job when a tracked hotspot regresses beyond the configured thresholds:
+
+- The hotspot must have a previous seen run. New hotspots do not fail the gate.
+- Its self time must increase by at least `regression_percent` percent against the previous seen run, and the new self time must be at least `regression_min_seconds`.
+- All tracked hotspots with a previous run are checked, including converted or ignored ones. The report shows each hotspot's status.
+- To change the limit, edit `regression_percent` or `regression_min_seconds` in `.agent/config.json`.
+
+The gate runs on every benchmark job when it is enabled: pull requests, pushes to the default branch, and manual benchmark runs with an empty `convert` field. The benchmark job runs `python3 .agent/scripts/bench.py gate` after it writes the report, job summary and artifact. When the gate fails, that step exits with code 1 and the benchmark job fails. The report, job summary and sticky PR comment contain a **Regression gate** section with the failed result and a table of the regressed hotspots: previous seconds, current seconds, percent change, location and status. The step log also prints the same details and the exit reason.
+
+On Forgejo, the gate step runs before the tracking-data commit step, so a failed gate does not commit the new baseline. On GitHub, the separate `record` job needs the benchmark job, so it does not commit tracking data when the gate fails.
+
+The gate does not run in the conversion job. You can run `bench.py gate` locally after `bench.py run` to test the setting. During a pull request run, the registry baseline is the previous run stored on the pull request branch; on a push or manual run, it is the previous run on the checked-out branch.
+
+On GitHub, the trusted comment workflow accepts a failed benchmark workflow run when the artifact is present, so the sticky comment still updates with the gate result. On Forgejo, the job summary step runs before the gate step, so the failure does not hide the report. On GitHub the report is also in the uploaded artifact; on Forgejo it is in the job summary and log.
+
+### Conversion job (user request only)
+
+Trigger it manually with a non-empty `convert` input:
+
+```text
+top
+top:2
+1,3
+1-3
+<hotspot-id>
+slow_c
+parser-bench:slow_c
+convert the slowest function to Rust
+```
+
+Plain-language requests work: `convert.mjs` asks the agent to pick the matching hotspot from the latest run and explain the choice. Exact selectors are resolved with `bench.py select` before the agent starts; ambiguous selectors stop with an error.
+
+The job then:
+
+1. Installs compilers, Rust, Python, Node and `@codebuff/sdk`.
+2. Runs `.agent/ci/convert.mjs`. It loads `.agent/agents/cpp-rust-benchmarker.ts`, sends the selected open hotspots and the repository, and lets the agent edit files and run commands. Exact selectors only accept open hotspots and must be converted exactly; extra or already converted/ignored IDs fail.
+3. Rejects agent-created commits and changes to `.agent` automation files, workflows, or `.agent/scripts/bench.py`. It saves a trusted copy of `bench.py` outside the repository before the agent starts and uses that copy for validation and marking. Changes to `.agent/config.json` are allowed only for wiring the build; state files are updated by the trusted tool.
+4. Runs the trusted benchmark again. Every resolved target must build and run successfully, every baseline target name must still be present, and the converted hotspot's target must be active. A skipped or failed auto-discovered target fails the conversion.
+5. Requires at least one changed product/build file and at least one changed `.rs` file or `Cargo.toml`.
+6. Reads `.agent/out/converted.json` (written by the agent), requires a non-empty list of test commands, and runs every command. A failing command fails the conversion.
+7. Marks the verified IDs as `converted` with the trusted `bench.py` and confirms the registry recorded the new status.
+8. Commits the changes on `agent/rust-convert-<run-id>-<attempt>-<timestamp>`, pushes the branch, and opens a pull request with `.agent/out/convert-summary.md` as the body. The commit step refuses changes to workflow and agent automation files as a second guard.
+
+The agent follows the conversion rules in its definition: preserve behaviour and the C ABI, keep the existing build and tests working, use a minimal Rust FFI boundary, add equivalence checks, rerun the benchmark, and revert half-finished edits if the conversion is not correct. CI never commits, pushes or opens a PR unless that validation passes.
+
+Optional environment overrides for `convert.mjs`: `FREEBUFF_MODEL` (model ID), `FREEBUFF_MAX_STEPS` (default 80, max 500), `PYTHON` (Python executable). Add them under the conversion step's `env:` if you need them.
+
+### Platform notes and limits
+
+- **GitHub:** Pull requests opened with the built-in `GITHUB_TOKEN` do not start other `pull_request` or `push` workflows. The conversion job already runs the benchmark after conversion. If you need the normal PR checks to run too, use a GitHub App token or a PAT for the push/PR steps.
+- **Forgejo:** The conversion job uses `FORGEJO_API_URL` and `github.token`. The bundled runner creates the PR through the Forgejo REST API. The automatic token must have permission to push conversion branches and open PRs. If the workflows fail to start in your container image, confirm the runner can pull `node:24-bookworm` and `data.forgejo.org/actions/checkout@v7`.
+- **Fork PRs:** Fork code runs only in the benchmark job, which needs no secrets. On GitHub, the trusted comment workflow posts the table comment from the uploaded artifact and treats report text as untrusted data. On Forgejo, no pull request comment is posted because trusted cross-run commenting and cross-run artifacts are not supported; the report stays in the job summary and log.
+- **Objective-C:** On Linux, install `gobjc` (`gobjc++` for `.mm`). `bench.py` adds `-std=gnu11` for `.m` files unless you set your own `-std=`. Apple frameworks and Cocoa are not available on Linux runners; targets that use them need a macOS runner with a working `gprof`, or a custom benchmark command.
+- **Cost:** Benchmark runs are deterministic scripts and cost nothing. AI tokens are used only when someone triggers a conversion.
+- **No automatic conversion from benchmarks:** A benchmark run never edits product code. Rust conversion happens only from an explicit request, through the manual conversion job or a user request to the agent.
+
+## Run package tests
+
+From the package folder, run the automated tests:
+
+```bash
+python3 -m unittest discover -s tests -p "test_*.py" -v
+node --test tests/test_comment_pr.mjs
+```
+
+The tests do not need compilers, gprof, an API key, or outside network access. The comment test starts a local mock API server on `127.0.0.1`.
+
+- `tests/test_bench.py` covers new hotspot tracking, history and rank updates, regression details and the gate, mark status changes, and selector errors and exit codes.
+- `tests/test_comment_pr.mjs` covers creating and updating the sticky comment, compact mode, sanitizing untrusted report text, and the read-only token soft-fail path.
+
+## Using the agent with Freebuff directly
+
+The CI runner loads the agent from `.agent/agents` with `loadLocalAgents({ agentsPath: '.agent/agents' })`. Freebuff's normal local loader scans `.agents/` instead. If you also want the agent available in that loader, copy `cpp-rust-benchmarker.ts` into `.agents/` (keep the canonical copy in `.agent/agents/`). Ask Freebuff to use the `cpp-rust-benchmarker` agent for requests such as:
+
+```text
+Benchmark this repository and list the slowest functions.
+Convert hotspot <id> to Rust.
+```
+
+For a local headless conversion (same as CI, without creating a PR):
+
+```bash
+npm ci --prefix .agent/ci --omit=dev
+export CODEBUFF_API_KEY="..."
+node .agent/ci/convert.mjs --repo-root . --request top
+```

@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "auto_discover": true,
+  "benchmark_paths": [
+    "bench",
+    "benchmarks",
+    "perf"
+  ],
+  "benchmark_name_pattern": "(^|[/_.-])(bench|benchmark|perf)([/_.-]|$)",
+  "exclude_dirs": [
+    ".git",
+    ".hg",
+    ".svn",
+    ".agent",
+    ".agents",
+    "build",
+    "dist",
+    "node_modules",
+    "target",
+    "vendor",
+    "third_party",
+    "third-party",
+    ".venv",
+    "venv",
+    "__pycache__"
+  ],
+  "compilers": {
+    "c": "gcc",
+    "cpp": "g++",
+    "objc": "gcc",
+    "objcpp": "g++"
+  },
+  "cflags": [
+    "-O2",
+    "-g",
+    "-pg"
+  ],
+  "ldflags": [
+    "-pg"
+  ],
+  "include_dirs": [],
+  "runs": 1,
+  "timeout_seconds": 120,
+  "build_timeout_seconds": 300,
+  "top_n": 25,
+  "max_history": 30,
+  "regression_percent": 20.0,
+  "regression_min_seconds": 0.05,
+  "regression_gate": false,
+  "pr_comment_mode": "full",
+  "pr_comment_top_n": 10,
+  "max_scan_files": 5000,
+  "targets": []
+}
