@@ -15,10 +15,11 @@ The agent package lives in `.agent/` (singular). Freebuff's normal project loade
 
 | Path | Purpose |
 | --- | --- |
-| `pre-use-check.sh` (package root) | One-command pre-use check: runs the setup self-test, benchmark tests, comment tests and workflow checks without changing a real repository. |
+| `pre-use-check.sh` (package root) | One-command pre-use check: runs the setup self-test, benchmark tests, comment tests, conversion tests, setup script tests and workflow checks without changing a real repository. |
 | `setup.sh` (package root; installed as `.agent/setup.sh`) | Copies the agent and workflow files into an existing repository, checks the required tools, and has `--self-test` and `--self-check` modes. |
 | `run-demo.sh` (package root) | Short one-step demo check: copies `demo/` into a temporary git repository, then runs setup, tool check, sample tests, tracker, report check and the tracking-only gate. It removes the temporary repository on exit. |
 | `verify-demo.sh` (package root) | Full local check: copies `demo/` into a temporary git repository, then runs setup, doctor, tracker, report, a real regression gate failure check, demo tests, package tests and the setup self-test. The gate check restores the baseline. |
+| `prepare-demo-repo.sh` (package root) | Live test helper: copies `demo/` into a new git repository, runs setup, commits the installed files, and prints the push, secret, permission and workflow steps for GitHub and Forgejo. |
 | `.agent/agents/cpp-rust-benchmarker.ts` | Freebuff custom agent definition and conversion rules. |
 | `.agent/config.json` | Benchmark targets, flags, thresholds and discovery settings. |
 | `.agent/scripts/bench.py` | Check setup (`doctor`), build, profile, parse, track, gate, select and mark hotspots. Python 3.9+, standard library only. |
@@ -65,7 +66,7 @@ chmod +x setup.sh
 ./setup.sh --repo /path/to/your/repository
 ```
 
-You can also call `/path/to/package/setup.sh` from inside the target repository without `--repo`; the default target is the current directory. A single positional path works too: `./setup.sh /path/to/your/repository`. The target must already be a git repository.
+You can also call `/path/to/package/setup.sh` from inside the target repository without `--repo`; the default target is the current directory. A single positional path works too: `./setup.sh /path/to/your/repository`. The target must be the root folder of a git repository. `setup.sh` refuses a subfolder because the workflow files must be at the repository root.
 
 The script does these things:
 
@@ -101,7 +102,7 @@ Run this one command from the package folder before you use the package on a rea
 ./pre-use-check.sh
 ```
 
-It runs the setup self-test, the benchmark tests (`tests/test_bench.py`), the comment tests (`tests/test_comment_pr.mjs`) and the workflow checks (`tests/test_workflows.py`). It needs Python 3.9+ and Node.js 22+. It does not need compilers, an API key or network access, and it does not change a real repository. It exits with code 0 only when all four checks pass.
+It runs the setup self-test, the benchmark tests (`tests/test_bench.py`), the comment tests (`tests/test_comment_pr.mjs`), the conversion tests (`tests/test_convert.mjs`), the setup script tests (`tests/test_setup.sh`) and the workflow checks (`tests/test_workflows.py`). It needs Python 3.9+ and Node.js 22+. It does not need compilers, an API key or network access, and it does not change a real repository. It exits with code 0 only when all six checks pass.
 
 For the full demo run with real compilers, use `./setup.sh --self-check` or `./verify-demo.sh`.
 
@@ -132,7 +133,7 @@ Run this from the full package folder to validate the shipped demo project and p
 ./setup.sh --self-check
 ```
 
-It runs `./verify-demo.sh` locally, which also runs `./run-demo.sh` through `tests/test_demo_e2e.sh`: setup, doctor, tracker, report, the regression gate, the gate failure and restore, demo tests, all package tests and the setup self-test. The demo runs in temporary git repositories, so it does not touch a real repository or contact GitHub or Forgejo. This needs the real tools from [Requirements](#requirements) and the full package folder, including `demo/`, `tests/`, `run-demo.sh` and `verify-demo.sh`. To keep the temporary repository for inspection, run `./verify-demo.sh --keep` instead.
+It runs `./verify-demo.sh` locally, which also runs `./run-demo.sh` through `tests/test_demo_e2e.sh`: setup, doctor, tracker, report, the regression gate, the gate failure and restore, demo tests, all package tests and the setup self-test. The demo runs in temporary git repositories, so it does not touch a real repository or contact GitHub or Forgejo. This needs the real tools from [Requirements](#requirements) and the full package folder, including `demo/`, `tests/`, `run-demo.sh`, `verify-demo.sh` and `prepare-demo-repo.sh`. To keep the temporary repository for inspection, run `./verify-demo.sh --keep` instead.
 
 ### Manual install
 
@@ -154,6 +155,8 @@ Run `./verify-demo.sh` for a one-command check of this package with the demo pro
 For a short one-step check, run `./run-demo.sh` from the package folder. It copies `demo/` into a temporary git repository and runs setup, tool check, sample tests, tracker, report check and the tracking-only gate. It removes the temporary repository when it exits.
 
 For a deeper one-command check, run `./verify-demo.sh` from the package folder. It copies `demo/` into a temporary git repository and runs setup, doctor, tracker, report, a real regression gate check, demo tests and package tests. The gate check raises the `slow_c` workload, verifies the gate output, exit code 1 and failed report, then restores the baseline. It removes the temporary repository on success. Use `./verify-demo.sh --keep` to keep it and a copy of the failed gate report for inspection.
+
+To prepare a repository for a live GitHub or Forgejo conversion test, run `./prepare-demo-repo.sh` from the package folder. You can pass another new path: `./prepare-demo-repo.sh /tmp/my-demo-repo`. It copies `demo/` into a new git repository, runs setup, commits the installed agent files, and prints the exact push, secret, permission and workflow steps for GitHub and Forgejo. It does not push or contact either service.
 
 Or run these steps by hand from the package folder (the folder that contains `setup.sh`, `.agent/`, `.github/`, `.forgejo/` and `demo/`):
 
@@ -222,7 +225,91 @@ git push -u origin main
 
      If the repository has other work you must keep, run `git revert <tracking-commit>` for each tracking commit and push instead of resetting `main`. Optionally remove local conversion output with `rm -rf .agent/out .agent/build`.
 
+**Troubleshooting the live conversion test:**
+
+- **Missing API key:** The conversion log says `Missing API key`. Add the secret in **Settings > Secrets and variables > Actions > New repository secret** with the exact name `CODEBUFF_API_KEY`, then rerun the workflow.
+- **Blocked pull request creation:** If the log shows a 403 or `Resource not accessible by integration`, enable **Settings > Actions > General > Allow GitHub Actions to create and approve pull requests**. Confirm the conversion job has `contents: write` and `pull-requests: write`, then rerun the workflow.
+- **No hotspots:** Run the benchmark workflow on `main` first and wait for it to succeed. A conversion fails when the latest run has no open hotspots. Check the benchmark log if doctor fails. If all hotspots are converted or ignored, reopen one with `python3 .agent/scripts/bench.py mark --id <hotspot-id> --status open` or run a new benchmark.
+- **Failed tests:** The log says `Test command failed`. Run the same command locally (for the demo, `sh tests/run_tests.sh`), fix the conversion or the test, and rerun the workflow. No pull request opens for a failed test.
+- **Failed doctor check:** Run `python3 .agent/scripts/bench.py doctor --repo-root . --config .agent/config.json` locally. Fix the compiler, `gprof`, config, or explicit target error, push the fix, and run the benchmark workflow again before requesting a conversion.
+
 See [demo/README.md](../demo/README.md) for extra checks, including the optional regression gate failure test and the full live conversion cleanup steps.
+
+### Live conversion checklists
+
+Use a new disposable test repository. Do not use a production repository. From the package folder, prepare the demo repository first:
+
+```bash
+./prepare-demo-repo.sh
+```
+
+The helper copies `demo/` into `/tmp/slow-code-demo`, runs `setup.sh`, commits the demo and installed agent files on `main`, and prints the push and workflow starting points. It does not push or contact GitHub or Forgejo. Run `./pre-use-check.sh` before the live test if you have not checked the package locally. To prepare the repository by hand instead, follow [Try the demo project](#try-the-demo-project).
+
+If your default branch is not `main`, change the `push.branches` list in both benchmark workflows before you push.
+
+#### GitHub live conversion checklist
+
+- [ ] Create a new empty test repository on GitHub.
+- [ ] From `/tmp/slow-code-demo`, add the remote and push `main`:
+
+  ```bash
+  git remote add origin https://github.com/<owner>/<repo>.git
+  git push -u origin main
+  ```
+
+- [ ] Open **Settings > Secrets and variables > Actions > New repository secret**. Add `CODEBUFF_API_KEY` with your Freebuff/Codebuff API key.
+- [ ] Open **Settings > Actions > General** and enable **Allow GitHub Actions to create and approve pull requests**.
+- [ ] Confirm the first **Slow-code benchmark agent** run on `main` passes. The `benchmark` job runs doctor, tracker and gate. The `record` job then commits `.agent/state/hotspots.json` and `.agent/state/HOTSPOTS.md` with the message `chore(agent): update slow-code hotspots`. Open the run and download the `slow-code-benchmark` artifact if you need to inspect the report.
+- [ ] Open **Actions > Slow-code benchmark agent > Run workflow**. Choose `main`, set `convert` to `top` (or another selector from [Conversion job](#conversion-job-user-request-only)), and click **Run workflow**.
+- [ ] Watch the `convert` job. It runs `convert.mjs`, reruns the benchmark, runs the test command, marks the hotspot as converted, pushes the `agent/rust-convert-...` branch and opens the pull request with `.agent/out/convert-summary.md` as its body.
+- [ ] On the pull request, check the Rust change, build wiring, updated registry, test result and benchmark summary. Check the sticky slowest-code comment from **Slow-code benchmark PR comment**. It should show the fresh report, or a note that the run produced no fresh report when the report is missing.
+- [ ] Run the demo test command locally on the conversion branch:
+
+  ```bash
+  git fetch origin
+  git checkout <conversion-branch>
+  sh tests/run_tests.sh
+  ```
+
+  The Rust and C results must match. For a `live-sample/` repository, use the same test command. Its `slow_mix` function must return the same results for `0`, `1`, `16` and `1000`.
+- [ ] Clean up. Do not merge the pull request. Close it and delete the branch with **Close pull request > Delete branch** (or `gh pr close <pr-number> --delete-branch`). If the branch still exists, run `git push origin --delete <conversion-branch>`. Remove the tracking commit from `main` with the [shared cleanup steps](#clean-up-after-either-live-test). Optionally run `rm -rf .agent/out .agent/build`.
+
+#### Forgejo live conversion checklist
+
+- [ ] Create a new empty test repository on Forgejo.
+- [ ] From `/tmp/slow-code-demo`, add the remote and push `main`:
+
+  ```bash
+  git remote add origin https://<your-forgejo-host>/<owner>/<repo>.git
+  git push -u origin main
+  ```
+
+- [ ] In the repository, open **Settings > Actions > Secrets** and add `CODEBUFF_API_KEY` with your Freebuff/Codebuff API key.
+- [ ] Allow the automatic workflow token to push branches and open pull requests. The conversion job uses `FORGEJO_API_URL` and `github.token` to open the pull request.
+- [ ] Confirm the first **Slow-code benchmark agent** run on `main` passes. The `benchmark` job runs doctor, tracker and gate, then **Commit tracking data** commits `.agent/state/hotspots.json` and `.agent/state/HOTSPOTS.md` with the message `chore(agent): update slow-code hotspots`. Read the report in the job summary and job log, or download the `slow-code-benchmark` artifact from that run. Forgejo does not post pull request comments and cannot use artifacts from a different workflow run.
+- [ ] Open **Actions > Slow-code benchmark agent > Run workflow**. Choose `main`, set `convert` to `top` (or another selector from [Conversion job](#conversion-job-user-request-only)), and click **Run workflow**.
+- [ ] Watch the `convert` job. It runs `convert.mjs`, reruns the benchmark, runs the test command, marks the hotspot as converted, pushes the `agent/rust-convert-...` branch and opens the pull request with `.agent/out/convert-summary.md` as its body.
+- [ ] On the pull request, check the Rust change, build wiring, updated registry, test result and benchmark summary. The run does not post a sticky comment on Forgejo; use the job summary, job log and artifact from that conversion run. Run the test command locally on the conversion branch as shown in the GitHub checklist. For a `live-sample/` repository, `slow_mix` must return the same results for `0`, `1`, `16` and `1000`.
+- [ ] Clean up. Do not merge the pull request. Close it and delete the branch with **Close pull request > Delete branch** when the page shows it. If the branch still exists, run `git push origin --delete <conversion-branch>`. Remove the tracking commit from `main` with the [shared cleanup steps](#clean-up-after-either-live-test). Optionally run `rm -rf .agent/out .agent/build`.
+- [ ] If the workflow does not start, confirm the runner can pull `node:24-bookworm`, `data.forgejo.org/actions/checkout@v7` and `data.forgejo.org/forgejo/upload-artifact@v4`.
+
+When the test passes, the conversion pull request contains a Rust change, the demo test passes, and the benchmark report came from a fresh run. Use the troubleshooting list above if a step fails.
+
+#### Clean up after either live test
+
+Do not merge the conversion pull request. After you close it and delete the conversion branch, remove the tracking commit from `main`.
+
+```bash
+git fetch origin
+git checkout main
+git pull --ff-only origin main
+git log --oneline -- .agent/state/hotspots.json .agent/state/HOTSPOTS.md
+git reset --hard <baseline-commit>
+git push --force-with-lease origin main
+rm -rf .agent/out .agent/build
+```
+
+Use the commit before the first `chore(agent): update slow-code hotspots` commit as `<baseline-commit>`. If the repository has other work you must keep, do not reset `main`. Run `git revert <tracking-commit>` for each tracking commit and push instead.
 
 ## Configure benchmark targets
 
@@ -363,7 +450,7 @@ Runs on pull requests, pushes to `main`, and manual dispatch with an empty `conv
 - Before the tracker, the benchmark job runs `python3 .agent/scripts/bench.py doctor`. It checks compilers, gprof, config and targets. A failed check stops the job early with a clear message before the benchmark runs.
 - No API key or AI call is used. On GitHub, the benchmark job has read-only repository access (`permissions: contents: read`). Both benchmark checkouts set `persist-credentials: false`. On Forgejo, the build and tracker steps remove `FORGEJO_TOKEN` and `GITHUB_TOKEN` from their environment, and the workflow token is used only for the tracking push on the default branch.
 - The report goes to the job log and step summary. Both workflows stage the fresh registry, report, text log and build/run logs in `slow-code-artifact/` and upload that directory as the `slow-code-benchmark` artifact. The staging directory avoids hidden-file exclusion and makes artifact paths predictable. On Forgejo, the benchmark job uses `https://data.forgejo.org/forgejo/upload-artifact@v4`.
-- On GitHub pull requests, only the trusted `slow-code-agent-comment.yml` workflow posts the sticky comment. It runs on the default branch after the benchmark workflow completes, downloads the report artifact, resolves the PR number from the workflow run API, sanitizes report text, and creates or updates one comment. It never checks out or runs PR code. This follow-up workflow must be on the default branch before it can run.
+- On GitHub pull requests, only the trusted `slow-code-agent-comment.yml` workflow posts the sticky comment. It runs on the default branch after the benchmark workflow completes, downloads the report artifact, resolves the PR number from the workflow run API, sanitizes report text, and creates or updates one comment. If the run produced no fresh report, it replaces any existing sticky comment with a no-fresh-report note instead of leaving stale results. It never checks out or runs PR code. This follow-up workflow must be on the default branch before it can run.
 - On Forgejo, the benchmark job does not post pull request comments. Forgejo does not support `workflow_run`, and Forgejo Actions cannot download artifacts from another workflow run. Posting from the PR run would run PR workflow code, and a `pull_request_target` workflow cannot read the report without running untrusted PR code with a write token. The report stays in the job summary, log and the `slow-code-benchmark` artifact for that run. For automatic trusted pull request comments, use the GitHub workflow or post the report manually.
 - On GitHub, a separate `record` job with `contents: write` commits `.agent/state/hotspots.json` and `.agent/state/HOTSPOTS.md` on the default branch when they changed and the benchmark job passed. Forgejo commits them from the benchmark job on the default branch after the regression gate step passes.
 - A guard skips the commit if the current HEAD is already the tracking commit, so runners that trigger workflows for token-authored pushes do not loop.
@@ -423,7 +510,68 @@ On Forgejo, the gate step runs before the tracking-data commit step, so a failed
 
 The gate does not run in the conversion job. You can run `bench.py gate` locally after `bench.py run` to test the setting. `bench.py gate` checks the latest run with the current settings in `.agent/config.json` and refreshes the regression list, hotspot IDs and gate result in the state and report. If you change the gate settings after a run, run `bench.py gate` again without a new benchmark to refresh the result. During a pull request run, the registry baseline is the previous run stored on the pull request branch; on a push or manual run, it is the previous run on the checked-out branch.
 
-On GitHub, the trusted comment workflow accepts a failed benchmark workflow run when the artifact is present, so the sticky comment still updates with the gate result. On Forgejo, the job summary and artifact upload steps run before the gate step, so the failure does not hide the report. Both platforms also keep the report in the uploaded artifact.
+On GitHub, the trusted comment workflow accepts a failed benchmark workflow run when the artifact is present, so the sticky comment still updates with the gate result. If the artifact has no fresh report, the comment workflow replaces any old sticky comment with a no-fresh-report note. On Forgejo, the job summary and artifact upload steps run before the gate step, so the failure does not hide the report. Both platforms also keep the report in the uploaded artifact.
+
+### GitHub test: compact PR comment and regression gate
+
+Use this short check on a disposable GitHub demo repository. Start after the first benchmark run on `main` has passed and committed the tracking data. The repository needs `CODEBUFF_API_KEY` and the GitHub pull request permission from the [GitHub live conversion checklist](#github-live-conversion-checklist).
+
+- [ ] In `/tmp/slow-code-demo`, update `main` with compact comments and the gate enabled:
+
+  ```bash
+  cd /tmp/slow-code-demo
+  git checkout main
+  git pull --ff-only origin main
+  python3 - <<'PY'
+  import json
+  from pathlib import Path
+  path = Path(".agent/config.json")
+  config = json.loads(path.read_text(encoding="utf-8"))
+  config["pr_comment_mode"] = "compact"
+  config["pr_comment_top_n"] = 2
+  config["regression_gate"] = True
+  path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+  PY
+  git add .agent/config.json
+  git commit -m "Enable compact PR comments and regression gate"
+  git push origin main
+  ```
+
+- [ ] On GitHub, open **Actions > Slow-code benchmark agent** and wait for the push run on `main` to pass. Then run `git checkout main && git pull --ff-only origin main` locally.
+- [ ] Create a branch and make `slow_c` do three times the work:
+
+  ```bash
+  git checkout -b test-compact-regression
+  python3 - <<'PY'
+  from pathlib import Path
+  path = Path("bench/bench_c.c")
+  text = path.read_text(encoding="utf-8")
+  old = "uint32_t n = 500000000u;"
+  new = "uint32_t n = 1500000000u;"
+  if old not in text:
+      raise SystemExit("expected loop count not found in bench/bench_c.c")
+  path.write_text(text.replace(old, new, 1), encoding="utf-8")
+  PY
+  git add bench/bench_c.c
+  git commit -m "Test regression gate with slower slow_c"
+  git push -u origin test-compact-regression
+  ```
+
+- [ ] On GitHub, open **Pull requests > New pull request**. Choose `main` as the base and `test-compact-regression` as the compare branch. Click **Create pull request**, enter `Test compact comment and regression gate`, then click **Create pull request** again.
+- [ ] Open **Actions > Slow-code benchmark agent** and select the run for this pull request. The `benchmark` job should fail at **Check regression gate**. The tracker, report upload and summary should complete. The `record` job should not run.
+- [ ] Open the pull request **Conversation** tab and wait for the comment from **Slow-code benchmark PR comment**. Check that it shows `slow_c` as a regression, **Regression gate** as **FAILED**, only 2 slowest-function rows, and a note that 1 row was hidden. It should not show the full table or targets list.
+- [ ] Clean up. Click **Close pull request**, then **Delete branch**. In `/tmp/slow-code-demo`, restore `main` and remove local build output:
+
+  ```bash
+  git checkout main
+  git pull --ff-only origin main
+  git log --oneline -5
+  git revert <config-commit>
+  git push origin main
+  rm -rf .agent/out .agent/build
+  ```
+
+  Use the hash of `Enable compact PR comments and regression gate` as `<config-commit>`. If a tracking commit also landed during the test, use the [shared cleanup steps](#clean-up-after-either-live-test) to reset the disposable demo repository or revert the commit.
 
 ### Conversion job (user request only)
 
@@ -446,10 +594,10 @@ The job then:
 
 1. Installs compilers, Rust, Python, Node and `@codebuff/sdk`.
 2. Runs `.agent/ci/convert.mjs`. It loads `.agent/agents/cpp-rust-benchmarker.ts`, sends the selected open hotspots and the repository, and lets the agent edit files and run commands. Exact selectors only accept open hotspots and must be converted exactly; extra or already converted/ignored IDs fail.
-3. Rejects agent-created commits and changes to `.agent` automation files, workflows, `.agent/scripts/bench.py`, or other files under `.agent/`. It saves a trusted copy of `bench.py` outside the repository before the agent starts and uses that copy for validation and marking. It also snapshots `.agent/state/hotspots.json` and `.agent/state/HOTSPOTS.md` before the agent starts and restores them after the agent finishes, so the trusted benchmark and mark steps always start from the original registry. Changes to `.agent/config.json` are allowed only for wiring the build.
-4. Runs the trusted benchmark again. Every resolved target must build and run successfully, every baseline target name must still be present, and the converted hotspot's target must be active. A skipped or failed auto-discovered target fails the conversion.
+3. Rejects agent-created commits and changes to `.agent` automation files, workflows, `.agent/scripts/bench.py`, or other files under `.agent/`. It saves a trusted copy of `bench.py` outside the repository before the agent starts and uses that copy for validation and marking. It also snapshots `.agent/state/hotspots.json` and `.agent/state/HOTSPOTS.md` before the agent starts and restores them after the agent finishes, so the trusted benchmark and mark steps always start from the original registry. Changes to `.agent/config.json` are allowed only to wire the build: top-level settings, target names and count, and run/workload fields must stay the same. If the baseline used auto-discovered targets, the agent may replace them with explicit targets only when the names, count, language and workload settings stay the same and the change only adds build wiring (`sources`, `build`, `binary`, `compiler`, `cflags`, `ldflags`, `include_dirs`).
+4. Runs the trusted benchmark again. Every resolved target must build and run successfully, every baseline target name must still be present, and the converted hotspot's target must be active. A skipped or failed auto-discovered target fails the conversion. The trusted benchmark must not change protected agent or workflow files, change `.agent/config.json` outside the allowed build wiring, or create commits. Its outputs are checked again after the benchmark.
 5. Requires at least one changed product/build file and at least one changed `.rs` file or `Cargo.toml`.
-6. Reads `.agent/out/converted.json` (written by the agent), requires a non-empty list of test commands, and runs every command. A failing command fails the conversion.
+6. Reads `.agent/out/converted.json` (written by the agent), requires a non-empty list of test commands, and runs every command without conversion or repository secret variables. A failing command, a new commit, or any repository file changed by the test commands fails the conversion.
 7. Marks the verified IDs as `converted` with the trusted `bench.py` and confirms the registry recorded the new status.
 8. Commits the changes on `agent/rust-convert-<run-id>-<attempt>-<timestamp>`, pushes the branch, and opens a pull request with `.agent/out/convert-summary.md` as the body. The commit step refuses changes to workflow and agent automation files as a second guard.
 
@@ -498,11 +646,11 @@ Package CI runs these commands in `.github/workflows/package-tests.yml` on every
 
 The Python, Node and setup tests do not need compilers, gprof, an API key, or outside network access. The comment test starts a local mock API server on `127.0.0.1`. The conversion tests need `git` and Python 3, use a fake local SDK, and run in temporary git repositories. The demo end-to-end test needs compilers and gprof as noted above, but still needs no API key or network access.
 
-- `tests/test_bench.py` covers new hotspot tracking, history and rank updates, regression details and the gate, mark status changes, doctor auto-target warnings and optional Objective-C compiler checks, and selector errors and exit codes.
-- `tests/test_workflows.py` parses the GitHub and Forgejo workflows and checks the exact step order, doctor and regression gate contracts, Forgejo artifact upload and comment limitation, checkout credentials, trusted comment steps, and job summary sanitization.
-- `tests/test_comment_pr.mjs` covers creating and updating the sticky comment, compact mode with config, environment and command-line overrides, the hidden-row note, sanitizing untrusted report text for comments and job summaries, and the read-only token soft-fail path.
-- `tests/test_convert.mjs` covers conversion safeguards: protected agent, workflow and state files, registry restore after agent edits, the trusted `bench.py` copy, required test commands, and benchmark target checks.
-- `tests/test_setup.sh` covers fresh install, re-run data preservation, missing package files, `--check` tool failures and the Objective-C compiler warning with small fake tools in a temporary folder.
+- `tests/test_bench.py` covers new hotspot tracking, history and rank updates, regression details and the gate, mark status changes, doctor auto-target warnings and optional Objective-C compiler checks, failed runs that keep the existing tracking state, empty gprof profiles, child-process secret removal, and selector errors and exit codes.
+- `tests/test_workflows.py` parses the GitHub and Forgejo workflows and checks the exact step order, doctor and regression gate contracts, tool installs, conversion secrets and pull request providers, record and tracking commit steps, Forgejo artifact upload and comment limitation, checkout credentials, trusted comment steps, missing-report comment handling, job summary sanitization, package CI coverage and `bash -n` syntax for every workflow `run` step.
+- `tests/test_comment_pr.mjs` covers creating and updating the sticky comment, compact mode with config, environment and command-line overrides, the hidden-row note, sanitizing untrusted report text for comments and job summaries, replacing a stale comment when no fresh report exists, and the read-only token soft-fail path.
+- `tests/test_convert.mjs` covers conversion safeguards: protected agent, workflow and state files, registry restore after agent edits, allowed and rejected config changes including auto-discovered targets becoming explicit, the trusted `bench.py` copy, post-benchmark protected file and config checks, secret removal from test commands, post-test file changes, required test commands, and benchmark target checks.
+- `tests/test_setup.sh` covers fresh install, re-run data preservation and workflow updates, positional and current-directory targets, help, missing and non-git targets, repository subfolder rejection, missing package files, `--check` without copying, installed `.agent/setup.sh --check`, failed tool checks that still install files, requirements that fail `--check`, and the Objective-C compiler warning with small fake tools in a temporary folder.
 - `tests/test_demo_e2e.sh` runs the shipped demo through setup, sample tests, tracker, report and gate without an API key, and checks cleanup.
 
 The full local end-to-end check is `./setup.sh --self-check` (or `./verify-demo.sh`).

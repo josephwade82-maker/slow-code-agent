@@ -83,7 +83,7 @@ mkdir -p "$RUN_TMP"
 
 set +e
 env -u CODEBUFF_API_KEY -u FREEBUFF_API_KEY \
-  PATH="$SHIM_BIN:$PATH" TMPDIR="$RUN_TMP" \
+  PATH="$SHIM_BIN:$PATH" TMPDIR="$RUN_TMP" NODE_DISABLE_COMPILE_CACHE=1 \
   bash "$PACKAGE_DIR/run-demo.sh" >"$LOG" 2>&1
 status=$?
 set -e

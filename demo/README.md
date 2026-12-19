@@ -21,7 +21,7 @@ sudo apt-get update
 sudo apt-get install --yes --no-install-recommends python3 gcc g++ gobjc gobjc++ binutils git
 ```
 
-`setup.sh` also checks Node.js 22 or newer (with `npm`) and the Rust toolchain (`rustc` and `cargo`). It exits with code 1 if these are missing, even when you only run the demo benchmarks. Install Node.js from <https://nodejs.org> and Rust from <https://rustup.rs> before you run `./run-demo.sh`, `./verify-demo.sh` or `./setup.sh`.
+`setup.sh` also checks Node.js 22 or newer (with `npm`) and the Rust toolchain (`rustc` and `cargo`). It exits with code 1 if these are missing, even when you only run the demo benchmarks. Install Node.js from <https://nodejs.org> and Rust from <https://rustup.rs> before you run `./run-demo.sh`, `./verify-demo.sh`, `./prepare-demo-repo.sh` or `./setup.sh`.
 
 The Objective-C test needs `gobjc`. If it is missing, `setup.sh --check` warns, and the demo's Objective-C test fails. `tests/run_tests.sh` checks for a working Objective-C compiler before it runs any tests and prints a `gobjc` install hint if the compiler is missing or broken.
 
@@ -33,7 +33,7 @@ For the quick pre-use check before using the package on a real repository, run t
 ./pre-use-check.sh
 ```
 
-This runs the setup self-test, benchmark tests, comment tests and workflow checks without changing a real repository. See `.agent/README.md` for details.
+This runs the setup self-test, benchmark tests, comment tests, conversion tests, setup script tests and workflow checks without changing a real repository. See `.agent/README.md` for details.
 
 For a short one-command demo check, run this from the package folder:
 
@@ -60,6 +60,8 @@ For a full package check, run:
 This runs `./verify-demo.sh`, including the setup self-test and package tests. It needs the real tools from the requirements above, but no GitHub or Forgejo account. It validates the shipped demo project and package files end to end in a temporary repository.
 
 You can also run `./verify-demo.sh` directly. It copies the demo into a temporary git repository and runs setup, doctor, tracker, report, a real regression gate check, demo tests, package tests and the setup self-test. The gate check raises the `slow_c` workload, checks the failed gate output, the report and exit code 1, then restores the baseline. It removes the temporary repository on success. Add `--keep` to keep the temporary repository and a copy of the failed gate report for inspection.
+
+To prepare a repository for a live GitHub or Forgejo conversion test, run `./prepare-demo-repo.sh` from the package folder. You can pass another new path: `./prepare-demo-repo.sh /tmp/my-demo-repo`. It copies the demo into a new git repository, runs setup, commits the installed agent files, and prints the push, secret, permission and workflow steps for GitHub and Forgejo. It does not push or contact either service.
 
 Or run these steps by hand from the package folder (the folder that contains `setup.sh`, `.agent/`, `.github/` and `.forgejo/`).
 
@@ -99,11 +101,11 @@ python3 .agent/scripts/bench.py gate --repo-root .
 
 You can also check the default setup re-run behavior. Run `./setup.sh --repo /tmp/slow-code-demo` again from the package folder. It should keep the existing `.agent/config.json` and state files and report the managed files as already up to date.
 
-4. Optional: test the regression gate setting. Set `"regression_gate": true` in `.agent/config.json`, run `bench.py run` again, then run `bench.py gate`. With a stable workload and no regression, the gate passes. To see a failure, raise the default iteration count in one benchmark, for example from `500000000u` to `1500000000u` (three times the work), run `bench.py run` again, then run `bench.py gate`. It exits with code 1 and lists the regressed hotspot. Restore the iteration count and run `bench.py run` again before continuing.
+4. Optional: test the regression gate setting. Set `"regression_gate": true` in `.agent/config.json`, run `bench.py run` again, then run `bench.py gate`. With a stable workload and no regression, the gate passes. To see a failure, raise the default iteration count in one benchmark, for example from `500000000u` to `1500000000u` (three times the work), run `bench.py run` again, then run `bench.py gate`. It exits with code 1 and lists the regressed hotspot. Restore the iteration count and run `bench.py run` again before continuing. For the same check on GitHub with a compact pull request comment, follow the [GitHub test checklist](../.agent/README.md#github-test-compact-pr-comment-and-regression-gate).
 
 ## End-to-end conversion request
 
-A real conversion needs a remote repository, a Freebuff/Codebuff API key and the workflow setup from `.agent/README.md`.
+A real conversion needs a remote repository, a Freebuff/Codebuff API key and the workflow setup from `.agent/README.md`. For step-by-step checklists for each platform, see [GitHub and Forgejo live conversion checklists](../.agent/README.md#live-conversion-checklists).
 
 1. Create a test repository on GitHub or Forgejo. Do not use a production repository.
 2. Push the committed demo repository from the local steps above to the remote `main` branch.
