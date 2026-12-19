@@ -123,7 +123,7 @@ It works in a temporary folder and uses small fake tools, so it does not need co
 - `--check` fails for a broken `gprof`, a broken `c++filt`, and a C compiler that cannot link a `-pg` probe.
 - An install with a broken tool still copies the files and exits with code 1.
 
-It exits with code 0 when all cases pass and code 1 when any case fails. It deletes the temporary folder when it finishes. The self-test also checks that `--self-check` rejects an incomplete package and runs the demo verifier when the package files are present.
+It exits with code 0 when all cases pass and code 1 when any case fails. It deletes the temporary folder when it finishes. The self-test also checks that `--self-check` rejects an incomplete package and runs the demo verifier when the package files are present. It also runs `run-demo.sh` against a small stub package, checks all seven step headings and the final pass line, and confirms the temporary repository is removed.
 
 ### Check the demo and package end to end
 

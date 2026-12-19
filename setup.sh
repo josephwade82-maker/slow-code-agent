@@ -18,7 +18,8 @@ Options:
                 Default when copying: the current directory.
   --check       Only check installed tools. Do not copy files.
   --self-test   Test this package in a temporary folder: fresh install, re-run,
-                --check and broken-tool cases. Does not touch a real repository.
+                --self-check, demo runner, --check and broken-tool cases. Does not
+                touch a real repository.
   --self-check  Validate the shipped demo project and package files end to end in
                 a temporary repository. Needs the real tools, but no GitHub or
                 Forgejo account. Run it from the full package folder.
@@ -320,6 +321,81 @@ SH
     self_pass "--self-check runs the demo verifier when package files are present"
   else
     self_fail "--self-check runs the demo verifier when package files are present"
+  fi
+
+  local demo_pkg="$tmp_root/demo-package"
+  mkdir -p "$demo_pkg/demo/tests"
+  cp "$SRC/run-demo.sh" "$demo_pkg/run-demo.sh"
+  printf '# Demo\n' > "$demo_pkg/demo/README.md"
+  cat > "$demo_pkg/demo/tests/run_tests.sh" <<'SH'
+#!/bin/sh
+echo "demo tests passed: C, C++ and Objective-C"
+SH
+  cat > "$demo_pkg/setup.sh" <<'SH'
+#!/bin/sh
+set -eu
+repo=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --repo) repo="${2:-}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ -n "$repo" ] || { echo "setup stub: --repo is required" >&2; exit 1; }
+pkg_dir="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
+mkdir -p "$repo/.agent/scripts"
+cp "$pkg_dir/mini-bench.py" "$repo/.agent/scripts/bench.py"
+exit 0
+SH
+  cat > "$demo_pkg/mini-bench.py" <<'SH'
+#!/bin/sh
+command="${1:-}"
+repo="."
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--repo-root" ]; then repo="$arg"; fi
+  prev="$arg"
+done
+case "$command" in
+  doctor) echo "Doctor passed." ;;
+  run)
+    mkdir -p "$repo/.agent/state"
+    printf '# Slow-code hotspots\n\nslow_c\nslow_cpp\nslow_objc\n' > "$repo/.agent/state/HOTSPOTS.md"
+    echo "Tracker run done."
+    ;;
+  list) echo "slow_c slow_cpp slow_objc" ;;
+  gate) echo "regression gate is off (tracking-only mode)." ;;
+  *) echo "unexpected bench.py command: $command" >&2; exit 1 ;;
+esac
+SH
+  chmod +x "$demo_pkg/setup.sh" "$demo_pkg/demo/tests/run_tests.sh"
+  local run_demo_tmp="$tmp_root/run-demo-tmp"
+  mkdir -p "$run_demo_tmp"
+  set +e
+  PATH="$good_bin:$original_path" TMPDIR="$run_demo_tmp" PYTHON=sh CODEBUFF_API_KEY="selftest-dummy-key" \
+    "$bash_bin" "$demo_pkg/run-demo.sh" >"$out" 2>&1
+  self_rc=$?
+  set -e
+  local run_demo_clean=1
+  if [ -n "$(find "$run_demo_tmp" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+    run_demo_clean=0
+  fi
+  if [ "$self_rc" -eq 0 ] \
+    && grep -Fq "1/7 Copy the demo into a temporary git repository" "$out" \
+    && grep -Fq "2/7 Run setup" "$out" \
+    && grep -Fq "3/7 Run tool check" "$out" \
+    && grep -Fq "4/7 Run sample tests" "$out" \
+    && grep -Fq "5/7 Run tracker" "$out" \
+    && grep -Fq "6/7 Check report" "$out" \
+    && grep -Fq "7/7 Run regression gate" "$out" \
+    && grep -Fq "demo tests passed: C, C++ and Objective-C" "$out" \
+    && grep -Fq "Report contains slow_c, slow_cpp and slow_objc." "$out" \
+    && grep -Fq "Regression gate passed in tracking-only mode." "$out" \
+    && grep -Fq "Demo check passed: setup, tool check, sample tests, tracker, report and gate." "$out" \
+    && [ "$run_demo_clean" -eq 1 ]; then
+    self_pass "run-demo.sh reports each step and removes its temporary repository"
+  else
+    self_fail "run-demo.sh reports each step and removes its temporary repository"
   fi
 
   local bad_gprof="$tmp_root/bad-gprof-bin"
