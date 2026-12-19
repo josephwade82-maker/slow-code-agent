@@ -1,0 +1,86 @@
+name: Slow-code benchmark PR comment
+
+# This workflow runs from the default branch after a benchmark run completes.
+# It posts the sticky comment for every pull request, including fork pull
+# requests. It never checks out or runs code from the pull request.
+
+on:
+  workflow_run:
+    workflows:
+      - Slow-code benchmark agent
+    types:
+      - completed
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+jobs:
+  comment:
+    if: ${{ github.event.workflow_run.event == 'pull_request' && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out default-branch helper scripts
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Download benchmark artifact
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: slow-code-benchmark
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: .agent/download
+
+      - name: Resolve pull request number
+        id: pr
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          api="${GITHUB_API_URL:-https://api.github.com}"
+          api="${api%/}"
+          curl_headers=(
+            -H "Authorization: Bearer ${TOKEN}"
+            -H "Accept: application/vnd.github+json"
+            -H "X-GitHub-Api-Version: 2022-11-28"
+          )
+          body="$(curl --fail --silent --show-error "${curl_headers[@]}" \
+            "${api}/repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/pull_requests")"
+          number="$(printf '%s' "$body" | python3 -c 'import json, sys; data = json.load(sys.stdin); print(data[0]["number"] if isinstance(data, list) and data else "")')"
+          if ! [[ "$number" =~ ^[0-9]+$ ]] && [ -n "${HEAD_SHA}" ]; then
+            # For some fork pull requests the workflow run endpoint returns an
+            # empty list. Find the open pull request for the exact head commit.
+            body="$(curl --fail --silent --show-error "${curl_headers[@]}" \
+              "${api}/repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/pulls")"
+            number="$(printf '%s' "$body" | python3 -c 'import json, sys; repo, sha = sys.argv[1], sys.argv[2]; data = json.load(sys.stdin); items = [p for p in data if isinstance(p, dict) and p.get("number") and (p.get("head") or {}).get("sha") == sha and ((p.get("base") or {}).get("repo") or {}).get("full_name") == repo] if isinstance(data, list) else []; print(items[0]["number"] if items else "")' "${GITHUB_REPOSITORY}" "${HEAD_SHA}")"
+          fi
+          if ! [[ "$number" =~ ^[0-9]+$ ]]; then
+            echo "Could not resolve a pull request for workflow run ${RUN_ID}." >&2
+            exit 1
+          fi
+          echo "number=${number}" >> "$GITHUB_OUTPUT"
+
+      - name: Post or update hotspot comment
+        if: ${{ steps.pr.outcome == 'success' }}
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          PROVIDER: github
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          REPORT: .agent/download/HOTSPOTS.md
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          if [ -f .agent/download/HOTSPOTS.md ]; then
+            node .agent/ci/comment-pr.mjs
+          else
+            echo "No fresh benchmark report is in the artifact; replacing the PR comment with a no-report note."
+            node .agent/ci/comment-pr.mjs --missing-report
+          fi

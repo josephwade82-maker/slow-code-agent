@@ -1,0 +1,75 @@
+name: Package checks
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install demo tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends gcc g++ gobjc gobjc++ binutils
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustc --version
+          cargo --version
+
+      - name: Run Python tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Run Node tests
+        run: node --test tests/test_comment_pr.mjs tests/test_convert.mjs tests/test_open_pr.mjs
+
+      - name: Run setup script tests
+        run: bash tests/test_setup.sh
+
+      - name: Run run-demo script tests
+        run: bash tests/test_run_demo.sh
+
+      - name: Run verify-demo script tests
+        run: bash tests/test_verify_demo.sh
+
+      - name: Run setup self-test
+        run: bash setup.sh --self-test
+
+      - name: Run demo end-to-end test
+        run: bash tests/test_demo_e2e.sh
+
+      - name: Run full package self-check
+        run: bash setup.sh --self-check
