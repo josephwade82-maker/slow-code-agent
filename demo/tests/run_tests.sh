@@ -10,6 +10,19 @@ TMP=${TMPDIR:-/tmp}/slow-code-demo-tests.$$
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 mkdir -p "$TMP"
 
+if ! command -v "$OBJC" >/dev/null 2>&1; then
+    echo "Objective-C compiler '$OBJC' was not found." >&2
+    echo "Install gobjc (Debian/Ubuntu: sudo apt-get install --yes gobjc) or set OBJC to a working Objective-C compiler, then run this script again." >&2
+    exit 1
+fi
+
+printf 'int main(void) { return 0; }\n' > "$TMP/probe.m"
+if ! "$OBJC" -O2 -std=gnu11 "$TMP/probe.m" -o "$TMP/probe_objc" >/dev/null 2>&1; then
+    echo "Objective-C compiler '$OBJC' is not working." >&2
+    echo "Install gobjc (Debian/Ubuntu: sudo apt-get install --yes gobjc) or set OBJC to a working Objective-C compiler, then run this script again." >&2
+    exit 1
+fi
+
 "$CC" -O2 "$ROOT/tests/test_c.c" -o "$TMP/test_c"
 "$TMP/test_c"
 

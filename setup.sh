@@ -8,6 +8,7 @@ usage() {
 Usage:
   ./setup.sh [--repo PATH] [--check]
   ./setup.sh --self-test
+  ./setup.sh --self-check
 
 Copies the agent (.agent/) and workflow files into an existing git repository,
 then checks the tools needed for benchmarking and Rust conversion.
@@ -18,6 +19,9 @@ Options:
   --check       Only check installed tools. Do not copy files.
   --self-test   Test this package in a temporary folder: fresh install, re-run,
                 --check and broken-tool cases. Does not touch a real repository.
+  --self-check  Validate the shipped demo project and package files end to end in
+                a temporary repository. Needs the real tools, but no GitHub or
+                Forgejo account. Run it from the full package folder.
   -h, --help    Show this help.
 
 The target repository must already exist. Existing data files in the target
@@ -49,19 +53,81 @@ else
   SRC="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 fi
 
+REQUIRED_PACKAGE_FILES=(
+  ".agent/README.md"
+  ".agent/.gitignore"
+  ".agent/config.json"
+  ".agent/agents/cpp-rust-benchmarker.ts"
+  ".agent/scripts/bench.py"
+  ".agent/ci/convert.mjs"
+  ".agent/ci/open-pr.mjs"
+  ".agent/ci/comment-pr.mjs"
+  ".agent/ci/package.json"
+  ".agent/ci/package-lock.json"
+  ".agent/state/hotspots.json"
+  ".agent/state/HOTSPOTS.md"
+  ".github/workflows/slow-code-agent.yml"
+  ".github/workflows/slow-code-agent-comment.yml"
+  ".forgejo/workflows/slow-code-agent.yml"
+)
+SELF_CHECK_EXTRA_FILES=(
+  "run-demo.sh"
+  "verify-demo.sh"
+  "demo/README.md"
+  "demo/bench/bench_c.c"
+  "demo/bench/bench_cpp.cpp"
+  "demo/bench/bench_objc.m"
+  "demo/tests/run_tests.sh"
+  "demo/tests/test_c.c"
+  "demo/tests/test_cpp.cpp"
+  "demo/tests/test_objc.m"
+  "tests/test_bench.py"
+  "tests/test_workflows.py"
+  "tests/test_comment_pr.mjs"
+  "tests/test_convert.mjs"
+  "tests/test_setup.sh"
+  "tests/test_demo_e2e.sh"
+)
+
+check_package_files() {
+  local missing=0 required
+  for required in "$@"; do
+    if [ ! -f "$SRC/$required" ]; then
+      printf 'setup.sh: Package file is missing: %s. Run setup.sh from the full package folder.\n' "$SRC/$required" >&2
+      missing=$((missing + 1))
+    fi
+  done
+  [ "$missing" -eq 0 ]
+}
+
+run_self_check() {
+  say "setup.sh self-check (no GitHub or Forgejo needed)"
+  if ! check_package_files "${REQUIRED_PACKAGE_FILES[@]}" "${SELF_CHECK_EXTRA_FILES[@]}"; then
+    printf 'setup.sh: Self-check failed: the package is incomplete. Run --self-check from the full package folder.\n' >&2
+    return 1
+  fi
+  if "${BASH:-bash}" "$SRC/verify-demo.sh"; then
+    say ""
+    say "Self-check passed: verify-demo.sh, run-demo.sh, the demo project and package files work end to end."
+    return 0
+  fi
+  printf 'setup.sh: Self-check failed in verify-demo.sh. Review the output above.\n' >&2
+  return 1
+}
+
 run_self_test() {
   local original_path="$PATH"
   local bash_bin="${BASH:-bash}"
-  local tmp_root
-  tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/slow-code-setup-selftest.XXXXXX")"
+  SELF_TEST_TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/slow-code-setup-selftest.XXXXXX")"
+  local tmp_root="$SELF_TEST_TMP_ROOT"
   local out="$tmp_root/output.txt"
   local self_rc=0
   local passed=0
   local failed=0
 
   self_cleanup() {
-    if [ -n "${tmp_root:-}" ] && [ -d "$tmp_root" ]; then
-      rm -rf "$tmp_root"
+    if [ -n "${SELF_TEST_TMP_ROOT:-}" ] && [ -d "$SELF_TEST_TMP_ROOT" ]; then
+      rm -rf "$SELF_TEST_TMP_ROOT"
     fi
   }
   trap self_cleanup EXIT HUP INT TERM
@@ -216,6 +282,43 @@ TOOL
     self_fail "installed .agent/setup.sh --check passes"
   fi
 
+  local incomplete_pkg="$tmp_root/incomplete-package"
+  mkdir -p "$incomplete_pkg/.agent"
+  cp "$SCRIPT_FILE" "$incomplete_pkg/setup.sh"
+  run_self_cmd "$good_bin" "$incomplete_pkg/setup.sh" "$out" --self-check
+  if [ "$self_rc" -eq 1 ] \
+    && grep -Fq "Package file is missing" "$out" \
+    && grep -Fq "Self-check failed" "$out"; then
+    self_pass "--self-check rejects an incomplete package"
+  else
+    self_fail "--self-check rejects an incomplete package"
+  fi
+
+  local complete_pkg="$tmp_root/complete-package"
+  mkdir -p "$complete_pkg"
+  cp "$SCRIPT_FILE" "$complete_pkg/setup.sh"
+  local rel
+  for rel in "${REQUIRED_PACKAGE_FILES[@]}" "${SELF_CHECK_EXTRA_FILES[@]}"; do
+    if [ "$rel" = "verify-demo.sh" ]; then
+      continue
+    fi
+    mkdir -p "$complete_pkg/$(dirname "$rel")"
+    : > "$complete_pkg/$rel"
+  done
+  cat > "$complete_pkg/verify-demo.sh" <<'SH'
+#!/bin/sh
+echo "self-check verify-demo stub ran"
+exit 0
+SH
+  run_self_cmd "$good_bin" "$complete_pkg/setup.sh" "$out" --self-check
+  if [ "$self_rc" -eq 0 ] \
+    && grep -Fq "self-check verify-demo stub ran" "$out" \
+    && grep -Fq "Self-check passed" "$out"; then
+    self_pass "--self-check runs the demo verifier when package files are present"
+  else
+    self_fail "--self-check runs the demo verifier when package files are present"
+  fi
+
   local bad_gprof="$tmp_root/bad-gprof-bin"
   cp -R "$good_bin" "$bad_gprof"
   cat > "$bad_gprof/gprof" <<'TOOL'
@@ -298,6 +401,7 @@ REPO_ARG=""
 REPO_SET=0
 CHECK_ONLY=0
 SELF_TEST=0
+SELF_CHECK=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --repo)
@@ -319,6 +423,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --self-test)
       SELF_TEST=1
+      shift
+      ;;
+    --self-check)
+      SELF_CHECK=1
       shift
       ;;
     -h|--help)
@@ -352,10 +460,21 @@ if [ "$REPO_SET" -eq 1 ] && [ -z "$REPO_ARG" ]; then
 fi
 
 if [ "$SELF_TEST" -eq 1 ]; then
-  if [ "$REPO_SET" -eq 1 ] || [ "$CHECK_ONLY" -eq 1 ]; then
-    fail "Use --self-test alone. It does not take --repo or --check."
+  if [ "$REPO_SET" -eq 1 ] || [ "$CHECK_ONLY" -eq 1 ] || [ "$SELF_CHECK" -eq 1 ]; then
+    fail "Use --self-test alone. It does not take --repo, --check or --self-check."
   fi
   if run_self_test; then
+    exit 0
+  else
+    exit 1
+  fi
+fi
+
+if [ "$SELF_CHECK" -eq 1 ]; then
+  if [ "$REPO_SET" -eq 1 ] || [ "$CHECK_ONLY" -eq 1 ]; then
+    fail "Use --self-check alone. It does not take --repo or --check."
+  fi
+  if run_self_check; then
     exit 0
   else
     exit 1
@@ -375,24 +494,9 @@ if [ "$CHECK_ONLY" -eq 0 ]; then
     fi
   fi
 
-  for required in \
-    ".agent/README.md" \
-    ".agent/.gitignore" \
-    ".agent/config.json" \
-    ".agent/agents/cpp-rust-benchmarker.ts" \
-    ".agent/scripts/bench.py" \
-    ".agent/ci/convert.mjs" \
-    ".agent/ci/open-pr.mjs" \
-    ".agent/ci/comment-pr.mjs" \
-    ".agent/ci/package.json" \
-    ".agent/ci/package-lock.json" \
-    ".agent/state/hotspots.json" \
-    ".agent/state/HOTSPOTS.md" \
-    ".github/workflows/slow-code-agent.yml" \
-    ".github/workflows/slow-code-agent-comment.yml" \
-    ".forgejo/workflows/slow-code-agent.yml"; do
-    [ -f "$SRC/$required" ] || fail "Package file is missing: $SRC/$required. Run setup.sh from the full package folder."
-  done
+  if ! check_package_files "${REQUIRED_PACKAGE_FILES[@]}"; then
+    exit 1
+  fi
 fi
 
 # ---------------------------------------------------------------------------

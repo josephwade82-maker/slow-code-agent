@@ -42,7 +42,7 @@ function buildReport({ rowCount = 5, newHotspots = '', regressions = [], gate = 
   return sections.join('\n')
 }
 
-async function runComment(t, { report, config = {}, env = {}, existingComments = [], getStatus = 200 }) {
+async function runComment(t, { report, config = {}, env = {}, args = [], existingComments = [], getStatus = 200 }) {
   const work = mkdtempSync(path.join(tmpdir(), 'comment-pr-test-'))
   t.after(() => rmSync(work, { recursive: true, force: true }))
   const reportPath = path.join(work, 'HOTSPOTS.md')
@@ -80,7 +80,7 @@ async function runComment(t, { report, config = {}, env = {}, existingComments =
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   t.after(() => server.close())
 
-  const child = spawn(process.execPath, [SCRIPT], {
+  const child = spawn(process.execPath, [SCRIPT, ...args], {
     cwd: work,
     env: {
       ...process.env,
@@ -171,7 +171,7 @@ test('compact mode shows new hotspots, regressions and the top N rows only', asy
     '- Regression: `func_rank_1`',
     '### Top 3 slowest rows',
     'func_rank_3',
-    'Showing the top 3 of 12 rows',
+    '_Showing the top 3 of 12 rows. See the full report for the complete table._',
     '## Regression gate',
     '**FAILED**',
     'Full report: `.agent/state/HOTSPOTS.md`.',
@@ -181,6 +181,66 @@ test('compact mode shows new hotspots, regressions and the top N rows only', asy
   for (const text of ['func_rank_4', 'func_rank_12', '## Targets', '## Notes', '- Run:']) {
     assert.ok(!body.includes(text), `unexpected ${text}\n${body}`)
   }
+})
+
+test('COMMENT_MODE and COMMENT_TOP_N override compact settings from config', async (t) => {
+  const result = await runComment(t, {
+    report: buildReport({ rowCount: 5, notes: '- Warning: hidden in compact mode' }),
+    config: { pr_comment_mode: 'full', pr_comment_top_n: 10 },
+    env: { COMMENT_MODE: 'compact', COMMENT_TOP_N: '2' },
+  })
+  assert.equal(result.code, 0, result.stderr)
+  const body = result.requests[0].payload.body
+  for (const text of [
+    '## Slow-code hotspots (compact)',
+    '### Top 2 slowest rows',
+    'func_rank_2',
+    '_Showing the top 2 of 5 rows. See the full report for the complete table._',
+  ]) {
+    assert.ok(body.includes(text), `missing ${text}\n${body}`)
+  }
+  for (const text of ['func_rank_3', '## Notes', '- Warning:', '## Targets']) {
+    assert.ok(!body.includes(text), `unexpected ${text}\n${body}`)
+  }
+})
+
+test('--mode and --top override config and environment settings', async (t) => {
+  const result = await runComment(t, {
+    report: buildReport({ rowCount: 6, notes: '- Warning: hidden in compact mode' }),
+    config: { pr_comment_mode: 'full', pr_comment_top_n: 9 },
+    env: { COMMENT_MODE: 'full', COMMENT_TOP_N: '8' },
+    args: ['--mode', 'compact', '--top', '4'],
+  })
+  assert.equal(result.code, 0, result.stderr)
+  const body = result.requests[0].payload.body
+  for (const text of [
+    '## Slow-code hotspots (compact)',
+    '### Top 4 slowest rows',
+    'func_rank_4',
+    '_Showing the top 4 of 6 rows. See the full report for the complete table._',
+  ]) {
+    assert.ok(body.includes(text), `missing ${text}\n${body}`)
+  }
+  for (const text of ['func_rank_5', '## Notes', '- Warning:', '## Targets']) {
+    assert.ok(!body.includes(text), `unexpected ${text}\n${body}`)
+  }
+})
+
+test('compact mode shows all rows without a hidden-row note when rows fit', async (t) => {
+  const result = await runComment(t, {
+    report: buildReport({ rowCount: 3 }),
+    config: { pr_comment_mode: 'compact', pr_comment_top_n: 10 },
+  })
+  assert.equal(result.code, 0, result.stderr)
+  const body = result.requests[0].payload.body
+  for (const text of [
+    '### Top 3 slowest rows',
+    'func_rank_3',
+    '_Showing all 3 rows. See the full report for targets and notes._',
+  ]) {
+    assert.ok(body.includes(text), `missing ${text}\n${body}`)
+  }
+  assert.ok(!body.includes('Showing the top'), body)
 })
 
 test('sanitizes untrusted report text in comments', async (t) => {
