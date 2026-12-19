@@ -106,7 +106,7 @@ async function main() {
   }
   if (!response.ok) {
     const detail = parsed?.message || parsed?.error || raw.slice(0, 1000)
-    if (response.status === 422 && /already exists/i.test(detail)) {
+    if (response.status === 422 && /already exists/i.test(raw)) {
       console.log(`open-pr.mjs: pull request already exists for ${head} -> ${base}; leaving it in place.`)
       return
     }

@@ -17,7 +17,7 @@ The agent package lives in `.agent/` (singular). Freebuff's normal project loade
 
 | Path | Purpose |
 | --- | --- |
-| `pre-use-check.sh` (package root) | One-command pre-use check: runs the setup self-test, benchmark tests, comment tests, conversion tests, setup script tests, run-demo script tests and workflow checks without changing a real repository. |
+| `pre-use-check.sh` (package root) | One-command pre-use check: runs the setup self-test, benchmark tests, comment tests, conversion tests, open pull request tests, setup script tests, run-demo script tests and workflow checks without changing a real repository. |
 | `setup.sh` (package root; installed as `.agent/setup.sh`) | Copies the agent and workflow files into an existing repository, checks the required tools, and has `--self-test` and `--self-check` modes. |
 | `run-demo.sh` (package root) | Short one-step demo check: copies `demo/` into a temporary git repository, then runs setup, tool check, sample tests, tracker, report check and the tracking-only gate. It removes the temporary repository on exit. With `--preview-comment` (and optional `--top N`), it also prints the compact pull request comment for the demo report without a token or mock server. |
 | `verify-demo.sh` (package root) | Full local check: copies `demo/` into a temporary git repository, then runs setup, doctor, tracker, report, both regression gate modes (enabled pass, controlled failure, tracking-only), demo tests, `pre-use-check.sh` (package tests and the setup self-test) and the demo end-to-end test. The gate check restores the baseline. |
@@ -104,7 +104,7 @@ Run this one command from the package folder before you use the package on a rea
 ./pre-use-check.sh
 ```
 
-It runs the setup self-test, the benchmark tests (`tests/test_bench.py`), the comment tests (`tests/test_comment_pr.mjs`), the conversion tests (`tests/test_convert.mjs`), the setup script tests (`tests/test_setup.sh`), the run-demo script tests (`tests/test_run_demo.sh`) and the workflow checks (`tests/test_workflows.py`). It needs Python 3.9+, Node.js 22+ and git. It does not need compilers, an API key or network access, and it does not change a real repository. It exits with code 0 only when all seven checks pass.
+It runs the setup self-test, the benchmark tests (`tests/test_bench.py`), the comment tests (`tests/test_comment_pr.mjs`), the conversion tests (`tests/test_convert.mjs`), the open pull request tests (`tests/test_open_pr.mjs`), the setup script tests (`tests/test_setup.sh`), the run-demo script tests (`tests/test_run_demo.sh`) and the workflow checks (`tests/test_workflows.py`). It needs Python 3.9+, Node.js 22+ and git. It does not need compilers, an API key or network access, and it does not change a real repository. It exits with code 0 only when all eight checks pass.
 
 For the full demo run with real compilers, use `./setup.sh --self-check` or `./verify-demo.sh`.
 
@@ -649,7 +649,7 @@ python3 -m unittest discover -s tests -p "test_*.py" -v
 Run the Node tests:
 
 ```bash
-node --test tests/test_comment_pr.mjs tests/test_convert.mjs
+node --test tests/test_comment_pr.mjs tests/test_convert.mjs tests/test_open_pr.mjs
 ```
 
 The two commands need Python 3.9+ and Node.js 22+. They do not need `npm install`, compilers, an API key or network access.
@@ -675,6 +675,7 @@ The Python, Node and setup tests do not need compilers, gprof, an API key, or ou
 - `tests/test_workflows.py` parses the GitHub and Forgejo workflows and checks the exact step order, doctor and regression gate contracts, tool installs, conversion secrets and pull request providers, record and tracking commit steps, Forgejo artifact upload and comment limitation, checkout credentials, trusted comment steps, missing-report comment handling, job summary sanitization, package CI coverage and `bash -n` syntax for every workflow `run` step.
 - `tests/test_comment_pr.mjs` covers creating and updating the sticky comment, compact mode with config, environment and command-line overrides, the hidden-row note, sanitizing untrusted report text for comments and job summaries, replacing a stale comment when no fresh report exists, and the read-only token soft-fail path.
 - `tests/test_convert.mjs` covers conversion safeguards: protected agent, workflow and state files, registry restore after agent edits, allowed and rejected config changes including auto-discovered targets becoming explicit, the trusted `bench.py` copy, post-benchmark protected file and config checks, secret removal from test commands, agent and test-command commit rejection, already-converted hotspot rejection, post-test file changes, required test commands, and benchmark target checks.
+- `tests/test_open_pr.mjs` covers opening GitHub and Forgejo pull requests, body file and default body handling, treating an existing pull request (HTTP 422) as success, the permission hint for blocked pull request creation, and missing argument or token failures.
 - `tests/test_setup.sh` covers fresh install, re-run data preservation and workflow updates, positional and current-directory targets, help, missing and non-git targets, repository subfolder rejection, missing package files, `--check` without copying, installed `.agent/setup.sh --check`, failed tool checks that still install files, requirements that fail `--check`, and the Objective-C compiler warning with small fake tools in a temporary folder.
 - `tests/test_run_demo.sh` runs `run-demo.sh` against a stub package and checks all seven step headings, the success output and cleanup after success, a gate failure and an early sample test failure.
 - `tests/test_demo_e2e.sh` runs the shipped demo through setup, sample tests, tracker, report and gate without an API key, and checks cleanup.

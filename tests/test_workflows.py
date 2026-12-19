@@ -811,7 +811,7 @@ class PackageCIWorkflowTests(unittest.TestCase):
         )
         for expected in (
             'python3 -m unittest discover -s tests -p "test_*.py" -v',
-            "node --test tests/test_comment_pr.mjs tests/test_convert.mjs",
+            "node --test tests/test_comment_pr.mjs tests/test_convert.mjs tests/test_open_pr.mjs",
             "bash tests/test_setup.sh",
             "bash tests/test_run_demo.sh",
             "bash setup.sh --self-test",
@@ -827,6 +827,18 @@ class PackageCIWorkflowTests(unittest.TestCase):
         )
         self.assertLess(install_index, test_index, "install demo tools before running tests")
         self.assertLess(rust_index, test_index, "install Rust before running tests")
+
+        node_command = next(
+            step_command(step)
+            for step in steps
+            if isinstance(step, dict) and "node --test" in step_command(step)
+        )
+        for test_file in sorted((ROOT / "tests").glob("test_*.mjs")):
+            self.assertIn(
+                f"tests/{test_file.name}",
+                node_command,
+                f"package CI must run Node test file: {test_file.name}",
+            )
 
 
 class WorkflowShellSyntaxTests(unittest.TestCase):
