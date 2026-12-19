@@ -1,5 +1,7 @@
 # Slow-code benchmark agent (C / C++ / Objective-C)
 
+[![Package checks](https://github.com/OWNER/REPO/actions/workflows/package-tests.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/package-tests.yml)
+
 This package benchmarks C, C++ and Objective-C code, records the slowest functions across runs, and converts selected hotspots to Rust when a user asks for it.
 
 It has two parts:
