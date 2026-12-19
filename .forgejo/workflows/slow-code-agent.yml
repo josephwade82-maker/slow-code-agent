@@ -213,9 +213,15 @@ jobs:
           git -c credential.helper= \
             -c credential.helper='!f() { echo username=x-access-token; echo "password=${TOKEN}"; }; f' \
             push -u origin "$BRANCH"
-          node .agent/ci/open-pr.mjs \
+          if ! node .agent/ci/open-pr.mjs \
             --provider forgejo \
             --base "$BASE" \
             --head "$BRANCH" \
             --title "$TITLE" \
-            --body-file .agent/out/convert-summary.md
+            --body-file .agent/out/convert-summary.md; then
+            echo "Opening the pull request failed. Deleting the pushed branch $BRANCH." >&2
+            git -c credential.helper= \
+              -c credential.helper='!f() { echo username=x-access-token; echo "password=${TOKEN}"; }; f' \
+              push origin --delete "$BRANCH" || true
+            exit 1
+          fi

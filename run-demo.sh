@@ -8,17 +8,38 @@ SETUP="$PACKAGE_DIR/setup.sh"
 PYTHON="${PYTHON:-python3}"
 
 usage() {
-  echo "Usage: ./run-demo.sh"
+  echo "Usage: ./run-demo.sh [--preview-comment [--top N]]"
   echo "Copies demo/ into a temporary git repository and runs setup, tool check,"
   echo "sample tests, tracker, report check and regression gate. It removes the"
   echo "temporary repository when it exits."
+  echo "With --preview-comment, it also prints the compact pull request comment"
+  echo "for the demo report. No token, network call or mock server is needed."
+  echo "--top N sets the compact row limit (default: 10)."
 }
 
-if [ "$#" -gt 0 ]; then
+PREVIEW_COMMENT=0
+PREVIEW_TOP=10
+while [ "$#" -gt 0 ]; do
   case "$1" in
     -h|--help)
       usage
       exit 0
+      ;;
+    --preview-comment)
+      PREVIEW_COMMENT=1
+      shift
+      ;;
+    --top)
+      if [ "$#" -lt 2 ]; then
+        echo "run-demo.sh: --top needs a positive integer." >&2
+        exit 2
+      fi
+      PREVIEW_TOP="$2"
+      shift 2
+      ;;
+    --top=*)
+      PREVIEW_TOP="${1#--top=}"
+      shift
       ;;
     *)
       echo "run-demo.sh: unknown option: $1" >&2
@@ -26,7 +47,13 @@ if [ "$#" -gt 0 ]; then
       exit 2
       ;;
   esac
-fi
+done
+case "$PREVIEW_TOP" in
+  ''|*[!0-9]*|0)
+    echo "run-demo.sh: --top must be a positive integer, got '$PREVIEW_TOP'." >&2
+    exit 2
+    ;;
+esac
 
 if [ ! -d "$DEMO_DIR" ]; then
   echo "run-demo.sh: demo folder not found: $DEMO_DIR" >&2
@@ -43,6 +70,16 @@ fi
 if ! command -v "$PYTHON" >/dev/null 2>&1; then
   echo "run-demo.sh: $PYTHON is not installed." >&2
   exit 1
+fi
+if [ "$PREVIEW_COMMENT" -eq 1 ]; then
+  if ! command -v node >/dev/null 2>&1; then
+    echo "run-demo.sh: node is not installed (needed for --preview-comment)." >&2
+    exit 1
+  fi
+  if [ ! -f "$PACKAGE_DIR/.agent/ci/comment-pr.mjs" ]; then
+    echo "run-demo.sh: comment helper not found: $PACKAGE_DIR/.agent/ci/comment-pr.mjs" >&2
+    exit 1
+  fi
 fi
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/slow-code-demo-run.XXXXXX")"
@@ -116,5 +153,15 @@ case "$gate_output" in
     ;;
 esac
 echo "Regression gate passed in tracking-only mode."
+
+if [ "$PREVIEW_COMMENT" -eq 1 ]; then
+  step "Preview compact PR comment"
+  MISSING_REPORT= node "$PACKAGE_DIR/.agent/ci/comment-pr.mjs" \
+    --preview \
+    --mode compact \
+    --top "$PREVIEW_TOP" \
+    --report "$REPORT" \
+    --config "$REPO/.agent/config.json"
+fi
 
 printf '\nDemo check passed: setup, tool check, sample tests, tracker, report and gate.\n'

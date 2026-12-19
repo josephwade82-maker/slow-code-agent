@@ -17,10 +17,10 @@ The agent package lives in `.agent/` (singular). Freebuff's normal project loade
 
 | Path | Purpose |
 | --- | --- |
-| `pre-use-check.sh` (package root) | One-command pre-use check: runs the setup self-test, benchmark tests, comment tests, conversion tests, setup script tests and workflow checks without changing a real repository. |
+| `pre-use-check.sh` (package root) | One-command pre-use check: runs the setup self-test, benchmark tests, comment tests, conversion tests, setup script tests, run-demo script tests and workflow checks without changing a real repository. |
 | `setup.sh` (package root; installed as `.agent/setup.sh`) | Copies the agent and workflow files into an existing repository, checks the required tools, and has `--self-test` and `--self-check` modes. |
-| `run-demo.sh` (package root) | Short one-step demo check: copies `demo/` into a temporary git repository, then runs setup, tool check, sample tests, tracker, report check and the tracking-only gate. It removes the temporary repository on exit. |
-| `verify-demo.sh` (package root) | Full local check: copies `demo/` into a temporary git repository, then runs setup, doctor, tracker, report, both regression gate modes (enabled pass, controlled failure, tracking-only), demo tests, package tests and the setup self-test. The gate check restores the baseline. |
+| `run-demo.sh` (package root) | Short one-step demo check: copies `demo/` into a temporary git repository, then runs setup, tool check, sample tests, tracker, report check and the tracking-only gate. It removes the temporary repository on exit. With `--preview-comment` (and optional `--top N`), it also prints the compact pull request comment for the demo report without a token or mock server. |
+| `verify-demo.sh` (package root) | Full local check: copies `demo/` into a temporary git repository, then runs setup, doctor, tracker, report, both regression gate modes (enabled pass, controlled failure, tracking-only), demo tests, `pre-use-check.sh` (package tests and the setup self-test) and the demo end-to-end test. The gate check restores the baseline. |
 | `prepare-demo-repo.sh` (package root) | Live test helper: copies `demo/` into a new git repository, runs setup, commits the installed files, and prints the push, secret, permission and workflow steps for GitHub and Forgejo. |
 | `.agent/agents/cpp-rust-benchmarker.ts` | Freebuff custom agent definition and conversion rules. |
 | `.agent/config.json` | Benchmark targets, flags, thresholds and discovery settings. |
@@ -34,7 +34,7 @@ The agent package lives in `.agent/` (singular). Freebuff's normal project loade
 | `.agent/ci/package.json`, `package-lock.json` | Pinned `@codebuff/sdk` dependency (the headless SDK is still named Codebuff). |
 | `.github/workflows/slow-code-agent.yml` | GitHub Actions workflow: benchmark on PR/push, artifact upload, conversion on manual dispatch. PR comments use the trusted follow-up workflow below. |
 | `.github/workflows/slow-code-agent-comment.yml` | Trusted GitHub follow-up that posts the PR comment for all pull requests from the benchmark artifact. It never runs PR code. |
-| `.github/workflows/package-tests.yml` | Package CI: runs the Python tests, Node tests, setup script tests, `setup.sh --self-test`, the demo end-to-end test and `verify-demo.sh` on every push and pull request. `setup.sh` does not copy this workflow into target repositories. |
+| `.github/workflows/package-tests.yml` | Package CI: runs the Python tests, Node tests, setup script tests, `setup.sh --self-test`, the demo end-to-end test and `setup.sh --self-check` (which runs `verify-demo.sh`) on every pull request, every push to `main` and manual dispatch. `setup.sh` does not copy this workflow into target repositories. |
 | `.forgejo/workflows/slow-code-agent.yml` | Forgejo Actions workflow: benchmark on PR/push, report in the job summary and uploaded artifact, conversion on manual dispatch. It does not post PR comments; see the Forgejo limitation under Benchmark job. |
 | `demo/` | Small C, C++ and Objective-C demo project with tests for checking setup, tracking, reports and a conversion request before using a real repository. |
 | `tests/` | Automated package tests for `bench.py`, workflow checks, PR comments, conversion safeguards, setup and the demo end-to-end flow. These stay in the package and are not copied by `setup.sh`. |
@@ -46,7 +46,7 @@ The agent and its state are inside `.agent/`. The workflow files must be in `.gi
 - Linux CI runner (the included workflows use Ubuntu via `ubuntu-latest` or `node:24-bookworm`).
 - `python3` 3.9 or newer.
 - `gcc`, `g++`, `binutils` (`gprof`, `c++filt`). `gobjc` is needed for Objective-C (`.m`) targets and `gobjc++` for Objective-C++ (`.mm`) targets.
-- Rust toolchain (`rustc`, `cargo`) for conversions. It is installed by the conversion job.
+- Rust toolchain (`rustc`, `cargo`) for conversions. It is installed by the CI workflows.
 - Node.js 22 or newer for conversions and the CI comment helper. CI runners provide it.
 - A Freebuff/Codebuff API key for conversions only.
 
@@ -498,6 +498,15 @@ You can override the config for one run with `COMMENT_MODE=compact`, `COMMENT_TO
 
 To print the comment body without calling GitHub or Forgejo, run `node .agent/ci/comment-pr.mjs --preview`. Preview reads the report and comment settings, but it does not need a token, a repository name or a pull request number.
 
+For a ready-made local compact preview from the demo report, run this from the package folder:
+
+```bash
+./run-demo.sh --preview-comment
+./run-demo.sh --preview-comment --top 2
+```
+
+It runs the demo in a temporary repository and then prints the compact comment. It needs no API key, token, network access or mock server (only the normal demo tools).
+
 ### Optional regression gate
 
 The gate is **off by default**. With `regression_gate: false`, benchmark runs only track and report regressions; they never fail the benchmark job for a regression.
@@ -616,7 +625,7 @@ To check how a request resolves before you run a conversion, add `--dry-run`:
 node .agent/ci/convert.mjs --repo-root . --request top --dry-run
 ```
 
-Dry run resolves the selector with `bench.py select`, prints the selected hotspot or the open hotspot list for a plain-language request, and exits. It needs no API key, does not start the agent, does not call the API and does not write `.agent/out` or any other file.
+Dry run resolves the selector with `bench.py select`, prints the selected hotspot or the open hotspot list for a plain-language request, and exits. It needs no API key or installed SDK dependencies, does not start the agent, does not call the API and does not write `.agent/out` or any other file.
 
 ### Platform notes and limits
 
@@ -654,11 +663,11 @@ bash setup.sh --self-test
 bash tests/test_demo_e2e.sh
 ```
 
-`tests/test_run_demo.sh` uses a stub package to check that `run-demo.sh` runs all seven steps on success, reports gate and sample test failures, and removes its temporary repository in every case. It needs `git` and Python 3, but no compilers, API key or network access.
+`tests/test_run_demo.sh` uses a stub package to check that `run-demo.sh` runs all seven steps on success, reports gate and sample test failures, prints the compact comment in `--preview-comment` mode, rejects an invalid `--top` value, and removes its temporary repository in every case. It needs `git`, Python 3 and Node.js 22+, but no compilers, API key or network access.
 
 `tests/test_demo_e2e.sh` runs the demo end to end through setup, sample tests, benchmark tracking, report generation and the regression gate. It does not use an API key and removes its temporary repository. It needs `git`, Python 3, Node.js 22+, `gcc`, `g++` and `gprof`. It adds local wrappers when Objective-C support is missing and fake checks for `npm`, `rustc` and `cargo` when those tools are absent.
 
-Package CI runs these commands in `.github/workflows/package-tests.yml` on every push and pull request, then runs `verify-demo.sh` for the full gate failure and restore check. It uses Python 3.12 and Node.js 22, and installs `gcc`, `g++`, `gobjc`, `gobjc++` and `binutils` so the Objective-C samples use a real compiler. `setup.sh` copies only the slow-code agent workflows into target repositories, not this package workflow.
+Package CI runs these commands in `.github/workflows/package-tests.yml` on every pull request, every push to `main` and manual dispatch, then runs `setup.sh --self-check` (which runs `verify-demo.sh`) for the full gate failure and restore check. It uses Python 3.12 and Node.js 22, installs `gcc`, `g++`, `gobjc`, `gobjc++` and `binutils` so the Objective-C samples use a real compiler, and installs the Rust toolchain when it is missing. `setup.sh` copies only the slow-code agent workflows into target repositories, not this package workflow.
 
 The Python, Node and setup tests do not need compilers, gprof, an API key, or outside network access. The comment test starts a local mock API server on `127.0.0.1`. The conversion tests need `git` and Python 3, use a fake local SDK, and run in temporary git repositories. The demo end-to-end test needs compilers and gprof as noted above, but still needs no API key or network access.
 

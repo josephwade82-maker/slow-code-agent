@@ -712,6 +712,8 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
                 self.assertIn("credential.helper", push_command)
                 self.assertIn("Refusing to commit changes to agent automation files", push_command)
                 self.assertIn('git commit -m "feat(agent): convert slow code to Rust"', push_command)
+                self.assertIn("Opening the pull request failed", push_command)
+                self.assertIn('push origin --delete "$BRANCH"', push_command)
                 self.assertIn("TOKEN", push_step.get("env") or {})
 
     def test_github_record_job_commits_only_the_downloaded_tracking_artifact(self):
@@ -772,7 +774,16 @@ class PackageCIWorkflowTests(unittest.TestCase):
         triggers = workflow["on"]
         self.assertIn("pull_request", triggers)
         self.assertIn("push", triggers)
+        self.assertEqual(
+            triggers["push"].get("branches"),
+            ["main"],
+            "package CI push runs must be limited to main",
+        )
+        self.assertIn("workflow_dispatch", triggers)
         self.assertEqual((workflow.get("permissions") or {}).get("contents"), "read")
+        concurrency = workflow.get("concurrency") or {}
+        self.assertIn("github.ref", str(concurrency.get("group", "")))
+        self.assertIn("github.event_name", str(concurrency.get("cancel-in-progress", "")))
 
         steps = job_steps(workflow, "package-tests")
         checkout = find_step_index(
@@ -788,6 +799,13 @@ class PackageCIWorkflowTests(unittest.TestCase):
         for tool in ("gcc", "g++", "gobjc", "gobjc++", "binutils"):
             self.assertIn(tool, install_command, f"package CI must install {tool}")
 
+        rust_index, rust = find_named_step(steps, "Install Rust")
+        rust_command = step_command(rust)
+        self.assertIn("rustup.rs", rust_command, "package CI must install Rust when it is missing")
+        self.assertIn("rustc --version", rust_command)
+        self.assertIn("cargo --version", rust_command)
+        self.assertLess(install_index, rust_index, "install demo tools before Rust setup")
+
         commands = "\n".join(
             step_command(step) for step in steps if isinstance(step, dict)
         )
@@ -798,7 +816,7 @@ class PackageCIWorkflowTests(unittest.TestCase):
             "bash tests/test_run_demo.sh",
             "bash setup.sh --self-test",
             "bash tests/test_demo_e2e.sh",
-            "bash verify-demo.sh",
+            "bash setup.sh --self-check",
         ):
             self.assertIn(expected, commands, f"package CI must run: {expected}")
 
@@ -808,6 +826,7 @@ class PackageCIWorkflowTests(unittest.TestCase):
             lambda step: "unittest discover" in step_command(step),
         )
         self.assertLess(install_index, test_index, "install demo tools before running tests")
+        self.assertLess(rust_index, test_index, "install Rust before running tests")
 
 
 class WorkflowShellSyntaxTests(unittest.TestCase):

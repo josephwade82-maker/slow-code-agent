@@ -211,7 +211,17 @@ function git(repo, args) {
   execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
 }
 
-function makeFixture(t, { baselineTargets = [{ name: 'bench', status: 'ok' }], config = null } = {}) {
+function gitStatus(repo) {
+  return execFileSync('git', ['status', '--porcelain=v1', '--untracked-files=all'], {
+    cwd: repo,
+    encoding: 'utf8',
+  })
+}
+
+function makeFixture(
+  t,
+  { baselineTargets = [{ name: 'bench', status: 'ok' }], config = null, withSdk = true } = {},
+) {
   const work = mkdtempSync(path.join(tmpdir(), 'convert-test-'))
   t.after(() => rmSync(work, { recursive: true, force: true }))
   const repo = path.resolve(work, 'repo')
@@ -261,12 +271,14 @@ function makeFixture(t, { baselineTargets = [{ name: 'bench', status: 'ok' }], c
   write(repo, '.agent/scripts/bench.py', BENCH_STUB)
   mkdirSync(path.join(repo, '.agent/ci'), { recursive: true })
   copyFileSync(CONVERT_SRC, path.join(repo, '.agent/ci/convert.mjs'))
-  write(
-    repo,
-    '.agent/ci/node_modules/@codebuff/sdk/package.json',
-    JSON.stringify({ name: '@codebuff/sdk', version: '0.0.0', type: 'module', main: 'index.js' }) + '\n',
-  )
-  write(repo, '.agent/ci/node_modules/@codebuff/sdk/index.js', SDK_STUB)
+  if (withSdk) {
+    write(
+      repo,
+      '.agent/ci/node_modules/@codebuff/sdk/package.json',
+      JSON.stringify({ name: '@codebuff/sdk', version: '0.0.0', type: 'module', main: 'index.js' }) + '\n',
+    )
+    write(repo, '.agent/ci/node_modules/@codebuff/sdk/index.js', SDK_STUB)
+  }
   write(repo, '.agent/agents/cpp-rust-benchmarker.ts', '// fake agent definition\n')
   write(repo, '.github/workflows/slow-code-agent.yml', 'name: test workflow\n')
   write(repo, 'bench/bench_c.c', 'int main(void) { return 0; }\n')
@@ -287,11 +299,15 @@ function makeFixture(t, { baselineTargets = [{ name: 'bench', status: 'ok' }], c
   }
 }
 
-function runConvert(fixture, { env = {}, request = 'slow_c', local = false, dryRun = false } = {}) {
+function runConvert(
+  fixture,
+  { env = {}, request = 'slow_c', local = false, dryRun = false, extraArgs = [] } = {},
+) {
   const args = local
     ? ['.agent/ci/convert.mjs', '--request', request, '--repo-root', '.']
     : [fixture.convertPath, '--repo-root', fixture.repo, '--request', request]
   if (dryRun) args.push('--dry-run')
+  args.push(...extraArgs)
   const result = spawnSync(
     process.execPath,
     args,
@@ -417,6 +433,56 @@ test('--dry-run resolves a selector and shows the selected hotspot without API o
   )
   assertNotMarked(result, fixture)
   assert.ok(!existsSync(path.join(fixture.repo, '.agent/out')))
+  assert.equal(gitStatus(fixture.repo), '')
+})
+
+test('--dry-run works without installed SDK dependencies and leaves the repository clean', async (t) => {
+  const fixture = makeFixture(t, { withSdk: false })
+  const beforeState = readFileSync(fixture.statePath, 'utf8')
+  const result = runConvert(fixture, {
+    local: true,
+    request: 'top',
+    dryRun: true,
+    env: {
+      CODEBUFF_API_KEY: '',
+      FREEBUFF_API_KEY: '',
+    },
+  })
+
+  assert.equal(result.code, 0, result.stdout + result.stderr)
+  assert.match(result.stdout, /request resolved to #1 abc123def456 slow_c/)
+  assert.match(result.stdout, /dry run: no API call and no files changed\./)
+  assert.deepEqual(
+    result.log.map((entry) => entry.command),
+    ['select'],
+  )
+  assertNotMarked(result, fixture)
+  assert.equal(readFileSync(fixture.statePath, 'utf8'), beforeState)
+  assert.equal(gitStatus(fixture.repo), '')
+  assert.ok(!existsSync(path.join(fixture.repo, '.agent/out')))
+})
+
+test('--dry-run accepts an explicit boolean value and rejects an unknown value', async (t) => {
+  const fixture = makeFixture(t, { withSdk: false })
+  const enabled = runConvert(fixture, {
+    local: true,
+    request: 'top',
+    env: { CODEBUFF_API_KEY: '', FREEBUFF_API_KEY: '' },
+    extraArgs: ['--dry-run=true'],
+  })
+  assert.equal(enabled.code, 0, enabled.stdout + enabled.stderr)
+  assert.match(enabled.stdout, /dry run: selected #1 abc123def456 slow_c/)
+  assert.equal(gitStatus(fixture.repo), '')
+
+  const invalid = runConvert(fixture, {
+    local: true,
+    request: 'top',
+    env: { CODEBUFF_API_KEY: '', FREEBUFF_API_KEY: '' },
+    extraArgs: ['--dry-run=maybe'],
+  })
+  assert.equal(invalid.code, 1)
+  assert.match(invalid.stderr, /--dry-run must be true or false, got 'maybe'\./)
+  assert.equal(gitStatus(fixture.repo), '')
 })
 
 test('--dry-run shows the open hotspots for a natural-language request', async (t) => {
@@ -444,6 +510,7 @@ test('--dry-run shows the open hotspots for a natural-language request', async (
   )
   assertNotMarked(result, fixture)
   assert.ok(!existsSync(path.join(fixture.repo, '.agent/out')))
+  assert.equal(gitStatus(fixture.repo), '')
 })
 
 test('successful conversion uses trusted bench.py copies outside the repository', async (t) => {

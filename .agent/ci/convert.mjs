@@ -26,7 +26,6 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { isDeepStrictEqual } from 'node:util'
-import { CodebuffClient, loadLocalAgents } from '@codebuff/sdk'
 
 const SENSITIVE_ENV_KEYS = [
   'CODEBUFF_API_KEY',
@@ -67,6 +66,20 @@ function parseArgs(argv) {
       continue
     }
     const key = arg.slice(2)
+    if (key === 'dry-run') {
+      const next = argv[i + 1]
+      if (next !== undefined && /^(true|false|1|0|yes|no|on|off)$/i.test(next)) {
+        args[key] = next
+        i += 1
+      } else {
+        args[key] = true
+      }
+      continue
+    }
+    if (key.startsWith('dry-run=')) {
+      args['dry-run'] = key.slice('dry-run='.length)
+      continue
+    }
     const next = argv[i + 1]
     if (next === undefined || next.startsWith('--')) {
       args[key] = true
@@ -404,7 +417,19 @@ async function main() {
   if (!request) {
     fail('No conversion request was given. Use --request "<selector or request>".')
   }
-  const dryRun = args['dry-run'] === true
+  const dryRunRaw = args['dry-run']
+  let dryRun = false
+  if (dryRunRaw !== undefined && dryRunRaw !== false) {
+    if (dryRunRaw === true) {
+      dryRun = true
+    } else {
+      const value = String(dryRunRaw).trim().toLowerCase()
+      if (!['1', 'true', 'yes', 'on', '0', 'false', 'no', 'off'].includes(value)) {
+        fail(`--dry-run must be true or false, got '${dryRunRaw}'.`)
+      }
+      dryRun = ['1', 'true', 'yes', 'on'].includes(value)
+    }
+  }
   const apiKey = process.env.CODEBUFF_API_KEY || process.env.FREEBUFF_API_KEY || ''
   if (!dryRun && !apiKey.trim()) {
     fail(
@@ -576,9 +601,18 @@ async function main() {
     rmSync(stale, { force: true })
   }
 
+  let sdk
+  try {
+    sdk = await import('@codebuff/sdk')
+  } catch (error) {
+    fail(
+      'Cannot load @codebuff/sdk. Install the conversion dependencies with ' +
+        `npm ci --prefix .agent/ci --omit=dev --no-audit --no-fund: ${error.message}`,
+    )
+  }
   let loaded
   try {
-    loaded = await loadLocalAgents({ agentsPath: path.join(agentDir, 'agents'), validate: true, verbose: true })
+    loaded = await sdk.loadLocalAgents({ agentsPath: path.join(agentDir, 'agents'), validate: true, verbose: true })
   } catch (error) {
     fail(`Cannot load the custom agent from .agent/agents: ${error.message}`)
   }
@@ -641,7 +675,7 @@ INSTRUCTIONS FOR THIS RUN
 
 Finish with a short report of what changed, tests and benchmark results, and any remaining risk.`
 
-  const client = new CodebuffClient({ apiKey, cwd: root })
+  const client = new sdk.CodebuffClient({ apiKey, cwd: root })
   let eventCount = 0
   const handleEvent = (event) => {
     eventCount += 1

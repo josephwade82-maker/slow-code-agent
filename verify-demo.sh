@@ -295,11 +295,7 @@ echo "Baseline restored: source, config and tracking state match the initial run
 
 step "7/7 Run tests"
 (cd "$REPO" && sh tests/run_tests.sh)
-(cd "$PACKAGE_DIR" && PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -m unittest discover -s tests -p "test_*.py")
-(cd "$PACKAGE_DIR" && node --test tests/test_comment_pr.mjs tests/test_convert.mjs)
-(cd "$PACKAGE_DIR" && bash tests/test_setup.sh)
-(cd "$PACKAGE_DIR" && bash tests/test_run_demo.sh)
-(cd "$PACKAGE_DIR" && bash setup.sh --self-test)
+(cd "$PACKAGE_DIR" && bash pre-use-check.sh)
 (cd "$PACKAGE_DIR" && bash tests/test_demo_e2e.sh)
 
 printf '\nAll package checks passed with the demo project.\n'

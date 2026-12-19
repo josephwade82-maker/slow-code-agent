@@ -97,6 +97,11 @@ case "$command" in
 esac
 SH
 
+mkdir -p "$PKG/.agent/ci"
+cat > "$PKG/.agent/ci/comment-pr.mjs" <<'JS'
+console.log(`STUB_COMPACT_COMMENT ${process.argv.slice(2).join(' ')}`)
+JS
+
 chmod +x "$PKG/setup.sh" "$PKG/demo/tests/run_tests.sh" "$PKG/run-demo.sh"
 
 STEP_HEADINGS=(
@@ -134,10 +139,11 @@ check_temp_removed() {
 run_case() {
   local fail_step="$1"
   local run_tmp="$2"
+  shift 2
   mkdir -p "$run_tmp"
   set +e
   env RUN_DEMO_TEST_FAIL="$fail_step" TMPDIR="$run_tmp" PYTHON=sh \
-    bash "$PKG/run-demo.sh" >"$OUT" 2>&1
+    bash "$PKG/run-demo.sh" "$@" >"$OUT" 2>&1
   LAST_STATUS=$?
   set -e
 }
@@ -193,4 +199,36 @@ fi
 check_temp_removed "$TMP_ROOT/tests-fail-tmp" "sample test failure case"
 echo "  [ok]   sample test failure stops early and removes the temporary repository"
 
-printf '\nrun-demo.sh tests passed: 3 cases.\n'
+# Preview mode: the demo still runs, then the compact comment is printed without a token or server.
+run_case "" "$TMP_ROOT/preview-tmp" --preview-comment --top 2
+if [ "$LAST_STATUS" -ne 0 ]; then
+  fail "preview case exited with code $LAST_STATUS"
+fi
+check_headings 7
+for expected in \
+  "Preview compact PR comment" \
+  "STUB_COMPACT_COMMENT --preview --mode compact --top 2 --report" \
+  "--config "; do
+  if ! grep -Fq -- "$expected" "$OUT"; then
+    fail "preview case is missing output: $expected"
+  fi
+done
+if ! grep -Fq "Demo check passed" "$OUT"; then
+  fail "preview case did not print the final pass line"
+fi
+check_temp_removed "$TMP_ROOT/preview-tmp" "preview case"
+echo "  [ok]   preview prints the compact comment from the demo report and removes the temporary repository"
+
+# Invalid --top value fails before any work.
+mkdir -p "$TMP_ROOT/bad-top-tmp"
+set +e
+env TMPDIR="$TMP_ROOT/bad-top-tmp" PYTHON=sh bash "$PKG/run-demo.sh" --preview-comment --top 0 >"$OUT" 2>&1
+LAST_STATUS=$?
+set -e
+if [ "$LAST_STATUS" -ne 2 ] || ! grep -Fq -- "--top must be a positive integer" "$OUT"; then
+  fail "invalid --top value was not rejected with exit code 2"
+fi
+check_temp_removed "$TMP_ROOT/bad-top-tmp" "invalid --top case"
+echo "  [ok]   invalid --top value is rejected before any work"
+
+printf '\nrun-demo.sh tests passed: 5 cases.\n'

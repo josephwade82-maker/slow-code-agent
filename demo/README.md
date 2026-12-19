@@ -41,7 +41,7 @@ For a short one-command demo check, run this from the package folder:
 ./run-demo.sh
 ```
 
-This copies the demo into a temporary repository and runs setup, tool check, sample tests, tracker, report check and the gate. It removes the temporary repository when it exits.
+This copies the demo into a temporary repository and runs setup, tool check, sample tests, tracker, report check and the gate. It removes the temporary repository when it exits. Add `--preview-comment` to also print the compact pull request comment for the fresh demo report; add `--top N` to change the compact row limit (default 10). This preview needs no token, network access or mock server.
 
 For an automated local end-to-end test, run this from the package folder:
 
