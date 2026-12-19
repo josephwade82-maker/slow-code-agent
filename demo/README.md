@@ -33,7 +33,7 @@ For the quick pre-use check before using the package on a real repository, run t
 ./pre-use-check.sh
 ```
 
-This runs the setup self-test, benchmark tests, comment tests, conversion tests, setup script tests and workflow checks without changing a real repository. See `.agent/README.md` for details.
+This runs the setup self-test, benchmark tests, comment tests, conversion tests, setup script tests, run-demo script tests and workflow checks without changing a real repository. See `.agent/README.md` for details.
 
 For a short one-command demo check, run this from the package folder:
 
@@ -138,6 +138,12 @@ unset CODEBUFF_API_KEY
    `FREEBUFF_API_KEY` is also accepted in place of `CODEBUFF_API_KEY`. Keep the key out of tracked files, `.env` files, command logs and commits. In CI, store it only as the repository secret `CODEBUFF_API_KEY`. The benchmark jobs do not use this key; only conversion jobs do. Use `--request top` to select the top open hotspot, or use another selector or request from the conversion job section of `.agent/README.md`.
 
    `convert.mjs` reads `.agent/state/hotspots.json`, runs the Freebuff agent, restores and validates the registry, runs a fresh benchmark, reruns the test commands reported by the agent, and marks only verified hotspots as `converted`. It fails without marking the hotspot if the API key is missing, the agent adds a commit, the agent edits protected agent or workflow files, a target fails, a test fails, or the tests change repository files.
+
+   To check how a request resolves without an API key or file changes, add `--dry-run`:
+
+   ```bash
+   node .agent/ci/convert.mjs --request slow_c --repo-root . --dry-run
+   ```
 
 4. Check the result. The runner does not commit, push or open a pull request. On success, it prints the converted hotspot ID and writes `.agent/out/convert-summary.md`, `.agent/out/convert-result.json`, `.agent/out/agent-output.md` and `.agent/out/agent-events.jsonl`. Inspect the changes and run the checks:
 

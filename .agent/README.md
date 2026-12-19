@@ -102,7 +102,7 @@ Run this one command from the package folder before you use the package on a rea
 ./pre-use-check.sh
 ```
 
-It runs the setup self-test, the benchmark tests (`tests/test_bench.py`), the comment tests (`tests/test_comment_pr.mjs`), the conversion tests (`tests/test_convert.mjs`), the setup script tests (`tests/test_setup.sh`) and the workflow checks (`tests/test_workflows.py`). It needs Python 3.9+ and Node.js 22+. It does not need compilers, an API key or network access, and it does not change a real repository. It exits with code 0 only when all six checks pass.
+It runs the setup self-test, the benchmark tests (`tests/test_bench.py`), the comment tests (`tests/test_comment_pr.mjs`), the conversion tests (`tests/test_convert.mjs`), the setup script tests (`tests/test_setup.sh`), the run-demo script tests (`tests/test_run_demo.sh`) and the workflow checks (`tests/test_workflows.py`). It needs Python 3.9+, Node.js 22+ and git. It does not need compilers, an API key or network access, and it does not change a real repository. It exits with code 0 only when all seven checks pass.
 
 For the full demo run with real compilers, use `./setup.sh --self-check` or `./verify-demo.sh`.
 
@@ -608,6 +608,14 @@ The agent follows the conversion rules in its definition: preserve behaviour and
 
 Optional environment overrides for `convert.mjs`: `FREEBUFF_MODEL` (model ID), `FREEBUFF_MAX_STEPS` (default 80, max 500), `PYTHON` (Python executable). Add them under the conversion step's `env:` if you need them.
 
+To check how a request resolves before you run a conversion, add `--dry-run`:
+
+```bash
+node .agent/ci/convert.mjs --repo-root . --request top --dry-run
+```
+
+Dry run resolves the selector with `bench.py select`, prints the selected hotspot or the open hotspot list for a plain-language request, and exits. It needs no API key, does not start the agent, does not call the API and does not write `.agent/out` or any other file.
+
 ### Platform notes and limits
 
 - **GitHub:** Pull requests opened with the built-in `GITHUB_TOKEN` do not start other `pull_request` or `push` workflows. The conversion job already runs the benchmark after conversion. If you need the normal PR checks to run too, use a GitHub App token or a PAT for the push/PR steps.
@@ -639,9 +647,12 @@ To run the other package checks locally:
 
 ```bash
 bash tests/test_setup.sh
+bash tests/test_run_demo.sh
 bash setup.sh --self-test
 bash tests/test_demo_e2e.sh
 ```
+
+`tests/test_run_demo.sh` uses a stub package to check that `run-demo.sh` runs all seven steps on success, reports gate and sample test failures, and removes its temporary repository in every case. It needs `git` and Python 3, but no compilers, API key or network access.
 
 `tests/test_demo_e2e.sh` runs the demo end to end through setup, sample tests, benchmark tracking, report generation and the regression gate. It does not use an API key and removes its temporary repository. It needs `git`, Python 3, Node.js 22+, `gcc`, `g++` and `gprof`. It adds local wrappers when Objective-C support is missing and fake checks for `npm`, `rustc` and `cargo` when those tools are absent.
 
@@ -654,6 +665,7 @@ The Python, Node and setup tests do not need compilers, gprof, an API key, or ou
 - `tests/test_comment_pr.mjs` covers creating and updating the sticky comment, compact mode with config, environment and command-line overrides, the hidden-row note, sanitizing untrusted report text for comments and job summaries, replacing a stale comment when no fresh report exists, and the read-only token soft-fail path.
 - `tests/test_convert.mjs` covers conversion safeguards: protected agent, workflow and state files, registry restore after agent edits, allowed and rejected config changes including auto-discovered targets becoming explicit, the trusted `bench.py` copy, post-benchmark protected file and config checks, secret removal from test commands, post-test file changes, required test commands, and benchmark target checks.
 - `tests/test_setup.sh` covers fresh install, re-run data preservation and workflow updates, positional and current-directory targets, help, missing and non-git targets, repository subfolder rejection, missing package files, `--check` without copying, installed `.agent/setup.sh --check`, failed tool checks that still install files, requirements that fail `--check`, and the Objective-C compiler warning with small fake tools in a temporary folder.
+- `tests/test_run_demo.sh` runs `run-demo.sh` against a stub package and checks all seven step headings, the success output and cleanup after success, a gate failure and an early sample test failure.
 - `tests/test_demo_e2e.sh` runs the shipped demo through setup, sample tests, tracker, report and gate without an API key, and checks cleanup.
 
 The full local end-to-end check is `./setup.sh --self-check` (or `./verify-demo.sh`).

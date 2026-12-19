@@ -404,8 +404,9 @@ async function main() {
   if (!request) {
     fail('No conversion request was given. Use --request "<selector or request>".')
   }
+  const dryRun = args['dry-run'] === true
   const apiKey = process.env.CODEBUFF_API_KEY || process.env.FREEBUFF_API_KEY || ''
-  if (!apiKey.trim()) {
+  if (!dryRun && !apiKey.trim()) {
     fail(
       'Missing API key. Set the CODEBUFF_API_KEY secret (or environment variable) for the ' +
         'Freebuff/Codebuff SDK.',
@@ -424,61 +425,63 @@ async function main() {
   const outputPath = path.join(outDir, 'agent-output.md')
   const summaryPath = path.join(outDir, 'convert-summary.md')
   const resultPath = path.join(outDir, 'convert-result.json')
-  mkdirSync(outDir, { recursive: true })
-  for (const stale of [convertedPath, eventsPath, outputPath, summaryPath, resultPath]) {
-    rmSync(stale, { force: true })
-  }
 
   if (!existsSync(benchScript)) fail(`benchmark script not found: ${benchScript}`)
   if (!existsSync(statePath)) {
     fail('No hotspot registry was found at .agent/state/hotspots.json. Run the benchmark workflow first.')
   }
 
-  const baseHead = runCapture('git', ['rev-parse', 'HEAD'], root)
-  if (baseHead.error) fail(`Cannot read git HEAD: ${baseHead.error.message}`)
-  if (baseHead.status !== 0) fail(`Cannot read git HEAD:\n${commandError(baseHead)}`)
-  const baseSha = baseHead.stdout.trim()
+  let baseSha = ''
+  let trustedBench = benchScript
+  let protectedSnapshot = ''
+  let protectedFiles = []
+  let stateSnapshot = ''
+  let savedStateFiles = []
+  if (!dryRun) {
+    const baseHead = runCapture('git', ['rev-parse', 'HEAD'], root)
+    if (baseHead.error) fail(`Cannot read git HEAD: ${baseHead.error.message}`)
+    if (baseHead.status !== 0) fail(`Cannot read git HEAD:\n${commandError(baseHead)}`)
+    baseSha = baseHead.stdout.trim()
 
-  // Keep a trusted copy outside the repository so the agent cannot edit the
-  // script that validates its own work.
-  trustedTempDir = mkdtempSync(path.join(tmpdir(), 'slow-code-trusted-'))
-  const trustedBench = path.join(trustedTempDir, 'bench.py')
-  copyFileSync(benchScript, trustedBench)
-  const protectedSnapshot = path.join(trustedTempDir, 'protected')
-  const protectedFiles = []
-  for (const rel of [
-    '.agent/scripts/bench.py',
-    '.agent/ci/convert.mjs',
-    '.agent/ci/open-pr.mjs',
-    '.agent/ci/comment-pr.mjs',
-    '.agent/ci/sanitize-markdown.mjs',
-    '.agent/ci/package.json',
-    '.agent/ci/package-lock.json',
-    '.agent/agents/cpp-rust-benchmarker.ts',
-    '.agent/README.md',
-    '.agent/.gitignore',
-    '.agent/setup.sh',
-    '.github/workflows/slow-code-agent.yml',
-    '.github/workflows/slow-code-agent-comment.yml',
-    '.forgejo/workflows/slow-code-agent.yml',
-  ]) {
-    const full = path.join(root, rel)
-    if (!existsSync(full)) continue
-    const dest = path.join(protectedSnapshot, rel)
-    mkdirSync(path.dirname(dest), { recursive: true })
-    copyFileSync(full, dest)
-    protectedFiles.push(rel)
-  }
-  const stateSnapshot = path.join(trustedTempDir, 'state')
-  const stateFiles = ['.agent/state/hotspots.json', '.agent/state/HOTSPOTS.md']
-  const savedStateFiles = []
-  for (const rel of stateFiles) {
-    const full = path.join(root, rel)
-    if (!existsSync(full)) continue
-    const dest = path.join(stateSnapshot, rel)
-    mkdirSync(path.dirname(dest), { recursive: true })
-    copyFileSync(full, dest)
-    savedStateFiles.push(rel)
+    // Keep a trusted copy outside the repository so the agent cannot edit the
+    // script that validates its own work.
+    trustedTempDir = mkdtempSync(path.join(tmpdir(), 'slow-code-trusted-'))
+    trustedBench = path.join(trustedTempDir, 'bench.py')
+    copyFileSync(benchScript, trustedBench)
+    protectedSnapshot = path.join(trustedTempDir, 'protected')
+    for (const rel of [
+      '.agent/scripts/bench.py',
+      '.agent/ci/convert.mjs',
+      '.agent/ci/open-pr.mjs',
+      '.agent/ci/comment-pr.mjs',
+      '.agent/ci/sanitize-markdown.mjs',
+      '.agent/ci/package.json',
+      '.agent/ci/package-lock.json',
+      '.agent/agents/cpp-rust-benchmarker.ts',
+      '.agent/README.md',
+      '.agent/.gitignore',
+      '.agent/setup.sh',
+      '.github/workflows/slow-code-agent.yml',
+      '.github/workflows/slow-code-agent-comment.yml',
+      '.forgejo/workflows/slow-code-agent.yml',
+    ]) {
+      const full = path.join(root, rel)
+      if (!existsSync(full)) continue
+      const dest = path.join(protectedSnapshot, rel)
+      mkdirSync(path.dirname(dest), { recursive: true })
+      copyFileSync(full, dest)
+      protectedFiles.push(rel)
+    }
+    stateSnapshot = path.join(trustedTempDir, 'state')
+    const stateFiles = ['.agent/state/hotspots.json', '.agent/state/HOTSPOTS.md']
+    for (const rel of stateFiles) {
+      const full = path.join(root, rel)
+      if (!existsSync(full)) continue
+      const dest = path.join(stateSnapshot, rel)
+      mkdirSync(path.dirname(dest), { recursive: true })
+      copyFileSync(full, dest)
+      savedStateFiles.push(rel)
+    }
   }
 
   let state
@@ -533,10 +536,45 @@ async function main() {
       'convert.mjs: request resolved to ' +
         selected.map((h) => `#${h.rank} ${h.id} ${h.function}`).join(', '),
     )
+    if (dryRun) {
+      const byId = new Map(current.map((h) => [h.id, h]))
+      for (const h of selected) {
+        const full = byId.get(h.id) || {}
+        const rank = h.rank ?? full.last_rank ?? '?'
+        const target = h.target ?? full.target ?? 'unknown'
+        const fn = h.function ?? full.function ?? 'unknown'
+        const location = full.file
+          ? `${full.file}${full.line ? `:${full.line}` : ''}`
+          : 'unresolved (use code_search)'
+        const status = h.status || full.status || 'open'
+        console.log(
+          `convert.mjs: dry run: selected #${rank} ${h.id} ${fn} in ${target} at ${location} (${status})`,
+        )
+      }
+      console.log('convert.mjs: dry run: no API call and no files changed.')
+      return
+    }
   } else {
     console.log('convert.mjs: natural-language request; the agent will choose from the open hotspots.')
+    if (dryRun) {
+      for (const h of openCurrent) {
+        const location = h.file
+          ? `${h.file}${h.line ? `:${h.line}` : ''}`
+          : 'unresolved (use code_search)'
+        console.log(
+          `convert.mjs: dry run: open hotspot #${h.last_rank} ${h.id} ${h.function} in ${h.target} at ${location} (${h.status || 'open'})`,
+        )
+      }
+      console.log('convert.mjs: dry run: no API call and no files changed.')
+      return
+    }
   }
   const allowedIds = selected.length > 0 ? new Set(selected.map((h) => h.id)) : validIds
+
+  mkdirSync(outDir, { recursive: true })
+  for (const stale of [convertedPath, eventsPath, outputPath, summaryPath, resultPath]) {
+    rmSync(stale, { force: true })
+  }
 
   let loaded
   try {

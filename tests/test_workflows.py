@@ -795,6 +795,7 @@ class PackageCIWorkflowTests(unittest.TestCase):
             'python3 -m unittest discover -s tests -p "test_*.py" -v',
             "node --test tests/test_comment_pr.mjs tests/test_convert.mjs",
             "bash tests/test_setup.sh",
+            "bash tests/test_run_demo.sh",
             "bash setup.sh --self-test",
             "bash tests/test_demo_e2e.sh",
             "bash verify-demo.sh",

@@ -287,10 +287,11 @@ function makeFixture(t, { baselineTargets = [{ name: 'bench', status: 'ok' }], c
   }
 }
 
-function runConvert(fixture, { env = {}, request = 'slow_c', local = false } = {}) {
+function runConvert(fixture, { env = {}, request = 'slow_c', local = false, dryRun = false } = {}) {
   const args = local
     ? ['.agent/ci/convert.mjs', '--request', request, '--repo-root', '.']
     : [fixture.convertPath, '--repo-root', fixture.repo, '--request', request]
+  if (dryRun) args.push('--dry-run')
   const result = spawnSync(
     process.execPath,
     args,
@@ -387,6 +388,60 @@ test('local request fails before work when the API key is missing', async (t) =>
   assert.notEqual(result.code, 0, result.stdout)
   assert.match(result.stderr, /Missing API key/)
   assert.deepEqual(result.log, [])
+  assertNotMarked(result, fixture)
+  assert.ok(!existsSync(path.join(fixture.repo, '.agent/out')))
+})
+
+test('--dry-run resolves a selector and shows the selected hotspot without API or file changes', async (t) => {
+  const fixture = makeFixture(t)
+  const result = runConvert(fixture, {
+    local: true,
+    request: 'top',
+    dryRun: true,
+    env: {
+      CODEBUFF_API_KEY: '',
+      FREEBUFF_API_KEY: '',
+    },
+  })
+
+  assert.equal(result.code, 0, result.stdout + result.stderr)
+  assert.match(result.stdout, /request resolved to #1 abc123def456 slow_c/)
+  assert.match(
+    result.stdout,
+    /dry run: selected #1 abc123def456 slow_c in bench at bench\/bench_c\.c:1 \(open\)/,
+  )
+  assert.match(result.stdout, /dry run: no API call and no files changed\./)
+  assert.deepEqual(
+    result.log.map((entry) => entry.command),
+    ['select'],
+  )
+  assertNotMarked(result, fixture)
+  assert.ok(!existsSync(path.join(fixture.repo, '.agent/out')))
+})
+
+test('--dry-run shows the open hotspots for a natural-language request', async (t) => {
+  const fixture = makeFixture(t)
+  const result = runConvert(fixture, {
+    local: true,
+    request: 'convert the slowest function to Rust',
+    dryRun: true,
+    env: {
+      CODEBUFF_API_KEY: '',
+      FREEBUFF_API_KEY: '',
+    },
+  })
+
+  assert.equal(result.code, 0, result.stdout + result.stderr)
+  assert.match(result.stdout, /natural-language request; the agent will choose from the open hotspots/)
+  assert.match(
+    result.stdout,
+    /dry run: open hotspot #1 abc123def456 slow_c in bench at bench\/bench_c\.c:1 \(open\)/,
+  )
+  assert.match(result.stdout, /dry run: no API call and no files changed\./)
+  assert.deepEqual(
+    result.log.map((entry) => entry.command),
+    ['select'],
+  )
   assertNotMarked(result, fixture)
   assert.ok(!existsSync(path.join(fixture.repo, '.agent/out')))
 })
