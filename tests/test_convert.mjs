@@ -172,6 +172,12 @@ export class CodebuffClient {
       }
     }
 
+    if (scenario === 'commit') {
+      const { execFileSync } = await import('node:child_process')
+      execFileSync('git', ['add', '-A'], { cwd: this.cwd })
+      execFileSync('git', ['commit', '--quiet', '-m', 'agent commit'], { cwd: this.cwd })
+    }
+
     return {
       output: {
         type: 'lastMessage',
@@ -197,6 +203,10 @@ if [ "\${CONVERT_TEST_EXPECT_NO_SECRETS:-0}" = "1" ]; then
 fi
 if [ "\${CONVERT_TEST_MUTATE_AFTER_BENCH:-0}" = "1" ]; then
   echo "/* changed after benchmark */" >> bench/bench_c.c
+fi
+if [ "\${CONVERT_TEST_TESTS_COMMIT:-0}" = "1" ]; then
+  git add -A
+  git commit --quiet -m "test commit"
 fi
 echo "tests passed"
 `
@@ -762,6 +772,53 @@ test('requires at least one test command in converted.json', async (t) => {
   assert.notEqual(result.code, 0, result.stdout)
   assert.match(result.stderr, /did not report any test command/)
   assert.ok(result.log.some((entry) => entry.command === 'run'))
+  assertNotMarked(result, fixture)
+})
+
+test('rejects commits created by the agent', async (t) => {
+  const fixture = makeFixture(t)
+  const result = runConvert(fixture, {
+    env: { CONVERT_TEST_AGENT_SCENARIO: 'commit' },
+  })
+
+  assert.notEqual(result.code, 0, result.stdout)
+  assert.match(result.stderr, /The agent created or changed git commits during the run/)
+  assertNotMarked(result, fixture)
+})
+
+test('rejects a commit created by a required test command', async (t) => {
+  const fixture = makeFixture(t)
+  const result = runConvert(fixture, {
+    env: { CONVERT_TEST_TESTS_COMMIT: '1' },
+  })
+
+  assert.notEqual(result.code, 0, result.stdout)
+  assert.match(result.stderr, /Test commands created or changed git commits/)
+  assertNotMarked(result, fixture)
+})
+
+test('rejects a selected hotspot that is already converted', async (t) => {
+  const fixture = makeFixture(t)
+  const state = JSON.parse(readFileSync(fixture.statePath, 'utf8'))
+  state.hotspots.push({
+    ...state.hotspots[0],
+    id: 'def456abc123',
+    function: 'helper_c',
+    last_rank: 2,
+    status: 'converted',
+    converted: {
+      at: '2026-01-01T00:00:00Z',
+      note: 'earlier conversion',
+      pr: null,
+      commit: null,
+    },
+  })
+  writeFileSync(fixture.statePath, JSON.stringify(state, null, 2) + '\n', 'utf8')
+  const result = runConvert(fixture, { request: 'helper_c' })
+
+  assert.notEqual(result.code, 0, result.stdout)
+  assert.match(result.stderr, /Selected hotspot\(s\) are not open/)
+  assert.match(result.stderr, /def456abc123/)
   assertNotMarked(result, fixture)
 })
 
