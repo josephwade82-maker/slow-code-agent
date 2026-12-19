@@ -38,7 +38,7 @@ jobs:
           status=0
           python3 .agent/scripts/bench.py doctor --repo-root . --config .agent/config.json || status=$?
           if [ "$status" -ne 0 ]; then
-            echo "Slow-code doctor failed. Fix the compiler, gprof, config, or target errors above before the benchmark runs." >&2
+            echo "Slow-code doctor failed. Fix the compiler, gprof, config, or explicit target errors above before the benchmark runs." >&2
             exit "$status"
           fi
 
@@ -51,16 +51,25 @@ jobs:
             --config .agent/config.json \
             --state .agent/state/hotspots.json \
             --markdown .agent/state/HOTSPOTS.md | tee .agent/benchmark-report.txt
+          touch .agent/benchmark-report.fresh
 
       - name: Publish job summary
         if: always()
         shell: bash
         run: |
           for summary in "${FORGEJO_STEP_SUMMARY:-}" "${GITHUB_STEP_SUMMARY:-}"; do
-            if [ -n "$summary" ] && [ -f .agent/state/HOTSPOTS.md ]; then
-              cat .agent/state/HOTSPOTS.md >> "$summary"
+            if [ -n "$summary" ]; then
+              if [ -f .agent/benchmark-report.fresh ] && [ -f .agent/state/HOTSPOTS.md ]; then
+                cat .agent/state/HOTSPOTS.md >> "$summary"
+              else
+                printf '\nNo fresh benchmark report was produced.\n' >> "$summary"
+              fi
             fi
           done
+
+      - name: Check regression gate
+        shell: bash
+        run: python3 .agent/scripts/bench.py gate --repo-root . --config .agent/config.json --state .agent/state/hotspots.json
 
       - name: Note Forgejo PR comment limitation
         if: ${{ always() && github.event_name == 'pull_request' }}
@@ -73,10 +82,6 @@ jobs:
               printf '\n> %s\n' "$note" >> "$summary"
             fi
           done
-
-      - name: Check regression gate
-        shell: bash
-        run: python3 .agent/scripts/bench.py gate --repo-root . --config .agent/config.json --state .agent/state/hotspots.json
 
       - name: Commit tracking data
         if: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
