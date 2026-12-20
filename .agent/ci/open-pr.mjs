@@ -73,7 +73,11 @@ async function main() {
   const bodyFile = typeof args['body-file'] === 'string' ? args['body-file'] : ''
   let body = `Automated Rust conversion by the slow-code agent.\n\nRequest: ${title}`
   if (bodyFile && existsSync(bodyFile)) {
-    body = readFileSync(bodyFile, 'utf8')
+    try {
+      body = readFileSync(bodyFile, 'utf8')
+    } catch (error) {
+      fail(`Cannot read body file ${bodyFile}: ${error.message}`)
+    }
   }
   const MAX_BODY = 60000
   if (body.length > MAX_BODY) body = body.slice(0, MAX_BODY) + '\n\n... (truncated)'

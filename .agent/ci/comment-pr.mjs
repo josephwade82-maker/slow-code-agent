@@ -229,16 +229,13 @@ function buildCommentBody(report, runUrl, settings = {}) {
   const slowest = byHeading.get('Slowest functions in this run')
   const primary = slowest || byHeading.get('No benchmark targets yet') || byHeading.get('No samples in this run')
 
+  const compactParts = mode === 'compact' && slowest ? buildCompactParts(slowest, topN) : null
   const parts = [MARKER]
   let notes = null
-  if (mode === 'compact' && slowest) {
-    const compactParts = buildCompactParts(slowest, topN)
-    if (compactParts) {
-      parts.push(...compactParts)
-    } else {
-      parts.push('## Slow-code hotspots', '', slowest.lines.join('\n').trim(), '')
-    }
+  if (compactParts) {
+    parts.push(...compactParts)
   } else {
+    // Use the full report layout when compact mode has no usable table.
     parts.push('## Slow-code hotspots', '')
     if (metadata.length > 0) {
       parts.push(...metadata, '')
@@ -367,7 +364,12 @@ async function main() {
       if (!existsSync(reportPath)) {
         throw new CommentError(`Hotspot report not found: ${reportPath}`)
       }
-      const report = readFileSync(reportPath, 'utf8')
+      let report
+      try {
+        report = readFileSync(reportPath, 'utf8')
+      } catch (error) {
+        throw new CommentError(`Cannot read hotspot report ${reportPath}: ${error.message}`)
+      }
       const settings = loadCommentSettings(args)
       body = buildCommentBody(report, runUrl, settings)
     }
