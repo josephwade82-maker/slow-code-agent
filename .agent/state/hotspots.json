@@ -1,6 +1,227 @@
 {
   "schema_version": 1,
-  "updated_at": null,
-  "last_run": null,
-  "hotspots": []
+  "updated_at": "2026-12-20T22:44:32Z",
+  "last_run": {
+    "id": "e8939ada51b6",
+    "at": "2026-12-20T22:44:32Z",
+    "commit": "fc5f37761d2d",
+    "branch": "main",
+    "status": "ok",
+    "targets": [
+      {
+        "name": "bench-bench_c-c",
+        "status": "ok",
+        "language": "c",
+        "sources": [
+          "demo/bench/bench_c.c"
+        ],
+        "auto": true,
+        "runs": 1,
+        "hotspot_count": 1,
+        "elapsed_seconds": 0.5656,
+        "total_self_seconds": 0.53,
+        "duration_seconds": 0.608,
+        "log": ".agent/build/bench-bench_c-c/run.log",
+        "message": ""
+      },
+      {
+        "name": "bench-bench_cpp-cpp",
+        "status": "ok",
+        "language": "cpp",
+        "sources": [
+          "demo/bench/bench_cpp.cpp"
+        ],
+        "auto": true,
+        "runs": 1,
+        "hotspot_count": 1,
+        "elapsed_seconds": 0.5655,
+        "total_self_seconds": 0.51,
+        "duration_seconds": 0.621,
+        "log": ".agent/build/bench-bench_cpp-cpp/run.log",
+        "message": ""
+      },
+      {
+        "name": "bench-bench_objc-objc",
+        "status": "ok",
+        "language": "objc",
+        "sources": [
+          "demo/bench/bench_objc.m"
+        ],
+        "auto": true,
+        "runs": 1,
+        "hotspot_count": 1,
+        "elapsed_seconds": 0.5656,
+        "total_self_seconds": 0.53,
+        "duration_seconds": 0.608,
+        "log": ".agent/build/bench-bench_objc-objc/run.log",
+        "message": ""
+      },
+      {
+        "name": "bench-bench_objcpp-objcpp",
+        "status": "ok",
+        "language": "objcpp",
+        "sources": [
+          "demo/bench/bench_objcpp.mm"
+        ],
+        "auto": true,
+        "runs": 1,
+        "hotspot_count": 1,
+        "elapsed_seconds": 0.5656,
+        "total_self_seconds": 0.53,
+        "duration_seconds": 0.621,
+        "log": ".agent/build/bench-bench_objcpp-objcpp/run.log",
+        "message": ""
+      }
+    ],
+    "total_self_seconds": 2.1,
+    "hotspot_count": 4,
+    "new_hotspot_ids": [
+      "7b0b1bbe1aa3",
+      "61c231599d21",
+      "f15572c45fa6",
+      "729ddcfcde3b"
+    ],
+    "regressed_hotspot_ids": [],
+    "warnings": [],
+    "errors": [],
+    "configured_target_failures": 0,
+    "regressions": [],
+    "regression_gate": {
+      "enabled": false,
+      "failed": false,
+      "threshold_percent": 20.0,
+      "min_seconds": 0.05,
+      "regressions": []
+    }
+  },
+  "hotspots": [
+    {
+      "id": "7b0b1bbe1aa3",
+      "first_seen": "2026-12-20T22:44:32Z",
+      "status": "open",
+      "converted": null,
+      "target": "bench-bench_c-c",
+      "function": "slow_c",
+      "language": "c",
+      "file": "demo/bench/bench_c.c",
+      "line": 20,
+      "file_source": "gprof-line",
+      "self_seconds": 0.53,
+      "percent": 100.0,
+      "calls": 1,
+      "last_seen": "2026-12-20T22:44:32Z",
+      "runs_seen": 1,
+      "last_run_id": "e8939ada51b6",
+      "last_rank": 1,
+      "history": [
+        {
+          "run_id": "e8939ada51b6",
+          "at": "2026-12-20T22:44:32Z",
+          "commit": "fc5f37761d2d",
+          "self_seconds": 0.53,
+          "percent": 100.0,
+          "rank": 1,
+          "calls": 1,
+          "line": 20,
+          "file": "demo/bench/bench_c.c"
+        }
+      ]
+    },
+    {
+      "id": "61c231599d21",
+      "first_seen": "2026-12-20T22:44:32Z",
+      "status": "open",
+      "converted": null,
+      "target": "bench-bench_objc-objc",
+      "function": "slow_objc",
+      "language": "objc",
+      "file": "demo/bench/bench_objc.m",
+      "line": 19,
+      "file_source": "gprof-line",
+      "self_seconds": 0.53,
+      "percent": 100.0,
+      "calls": 1,
+      "last_seen": "2026-12-20T22:44:32Z",
+      "runs_seen": 1,
+      "last_run_id": "e8939ada51b6",
+      "last_rank": 2,
+      "history": [
+        {
+          "run_id": "e8939ada51b6",
+          "at": "2026-12-20T22:44:32Z",
+          "commit": "fc5f37761d2d",
+          "self_seconds": 0.53,
+          "percent": 100.0,
+          "rank": 2,
+          "calls": 1,
+          "line": 19,
+          "file": "demo/bench/bench_objc.m"
+        }
+      ]
+    },
+    {
+      "id": "f15572c45fa6",
+      "first_seen": "2026-12-20T22:44:32Z",
+      "status": "open",
+      "converted": null,
+      "target": "bench-bench_objcpp-objcpp",
+      "function": "slow_objcpp(unsigned int)",
+      "language": "objcpp",
+      "file": "demo/bench/bench_objcpp.mm",
+      "line": 24,
+      "file_source": "gprof-line",
+      "self_seconds": 0.53,
+      "percent": 100.0,
+      "calls": 1,
+      "last_seen": "2026-12-20T22:44:32Z",
+      "runs_seen": 1,
+      "last_run_id": "e8939ada51b6",
+      "last_rank": 3,
+      "history": [
+        {
+          "run_id": "e8939ada51b6",
+          "at": "2026-12-20T22:44:32Z",
+          "commit": "fc5f37761d2d",
+          "self_seconds": 0.53,
+          "percent": 100.0,
+          "rank": 3,
+          "calls": 1,
+          "line": 24,
+          "file": "demo/bench/bench_objcpp.mm"
+        }
+      ]
+    },
+    {
+      "id": "729ddcfcde3b",
+      "first_seen": "2026-12-20T22:44:32Z",
+      "status": "open",
+      "converted": null,
+      "target": "bench-bench_cpp-cpp",
+      "function": "slow_cpp(unsigned int)",
+      "language": "cpp",
+      "file": "demo/bench/bench_cpp.cpp",
+      "line": 20,
+      "file_source": "gprof-line",
+      "self_seconds": 0.51,
+      "percent": 100.0,
+      "calls": 1,
+      "last_seen": "2026-12-20T22:44:32Z",
+      "runs_seen": 1,
+      "last_run_id": "e8939ada51b6",
+      "last_rank": 4,
+      "history": [
+        {
+          "run_id": "e8939ada51b6",
+          "at": "2026-12-20T22:44:32Z",
+          "commit": "fc5f37761d2d",
+          "self_seconds": 0.51,
+          "percent": 100.0,
+          "rank": 4,
+          "calls": 1,
+          "line": 20,
+          "file": "demo/bench/bench_cpp.cpp"
+        }
+      ]
+    }
+  ]
 }
