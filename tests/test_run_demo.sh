@@ -40,7 +40,7 @@ if [ "${RUN_DEMO_TEST_FAIL:-}" = "tests" ]; then
   echo "stub sample test failed" >&2
   exit 1
 fi
-echo "demo tests passed: C, C++ and Objective-C"
+echo "demo tests passed: C, C++, Objective-C and Objective-C++"
 SH
 
 cat > "$PKG/setup.sh" <<'SH'
@@ -77,11 +77,11 @@ case "$command" in
     ;;
   run)
     mkdir -p "$repo/.agent/state"
-    printf '# Slow-code hotspots\n\nslow_c\nslow_cpp\nslow_objc\n' > "$repo/.agent/state/HOTSPOTS.md"
+    printf '# Slow-code hotspots\n\nslow_c\nslow_cpp\nslow_objc\nslow_objcpp\n' > "$repo/.agent/state/HOTSPOTS.md"
     echo "Tracker run done."
     ;;
   list)
-    echo "slow_c slow_cpp slow_objc"
+    echo "slow_c slow_cpp slow_objc slow_objcpp"
     ;;
   gate)
     if [ "${RUN_DEMO_TEST_FAIL:-}" = "gate" ]; then
@@ -99,7 +99,16 @@ SH
 
 mkdir -p "$PKG/.agent/ci"
 cat > "$PKG/.agent/ci/comment-pr.mjs" <<'JS'
-console.log(`STUB_COMPACT_COMMENT ${process.argv.slice(2).join(' ')}`)
+if (process.env.RUN_DEMO_TEST_PREVIEW_EXIT === '1') {
+  console.error('stub compact preview failed')
+  process.exit(1)
+}
+if (process.env.RUN_DEMO_TEST_BAD_PREVIEW === '1') {
+  console.log(`STUB_BAD_PREVIEW ${process.argv.slice(2).join(' ')}`)
+  console.log('## Slow-code hotspots\n\n_No slowest-code table was produced for this run._')
+  process.exit(0)
+}
+console.log(`STUB_COMPACT_COMMENT ${process.argv.slice(2).join(' ')} ## Slow-code hotspots (compact)`)
 JS
 
 chmod +x "$PKG/setup.sh" "$PKG/demo/tests/run_tests.sh" "$PKG/run-demo.sh"
@@ -157,9 +166,9 @@ if [ "$LAST_STATUS" -ne 0 ]; then
 fi
 check_headings 7
 for expected in \
-  "demo tests passed: C, C++ and Objective-C" \
+  "demo tests passed: C, C++, Objective-C and Objective-C++" \
   "Tracker run done." \
-  "Report contains slow_c, slow_cpp and slow_objc." \
+  "Report contains slow_c, slow_cpp, slow_objc and slow_objcpp." \
   "Regression gate passed in tracking-only mode." \
   "Demo check passed: setup, tool check, sample tests, tracker, report and gate."; do
   if ! grep -Fq "$expected" "$OUT"; then
@@ -219,6 +228,50 @@ fi
 check_temp_removed "$TMP_ROOT/preview-tmp" "preview case"
 echo "  [ok]   preview prints the compact comment from the demo report and removes the temporary repository"
 
+# A preview without a compact table fails clearly and removes the temporary repository.
+mkdir -p "$TMP_ROOT/bad-preview-tmp"
+set +e
+env RUN_DEMO_TEST_FAIL="" RUN_DEMO_TEST_BAD_PREVIEW=1 TMPDIR="$TMP_ROOT/bad-preview-tmp" PYTHON=sh \
+  bash "$PKG/run-demo.sh" --preview-comment >"$OUT" 2>&1
+LAST_STATUS=$?
+set -e
+if [ "$LAST_STATUS" -eq 0 ]; then
+  fail "bad preview case should exit with a non-zero code"
+fi
+if ! grep -Fq "STUB_BAD_PREVIEW --preview --mode compact --top 10 --report" "$OUT"; then
+  fail "bad preview case did not use the default --top 10"
+fi
+if ! grep -Fq "compact comment preview has no usable hotspot table" "$OUT"; then
+  fail "bad preview case did not report the missing compact table"
+fi
+if grep -Fq "Demo check passed" "$OUT"; then
+  fail "bad preview case printed the final pass line"
+fi
+check_temp_removed "$TMP_ROOT/bad-preview-tmp" "bad preview case"
+echo "  [ok]   a malformed preview fails clearly and removes the temporary repository"
+
+# A failing comment helper fails clearly and removes the temporary repository.
+mkdir -p "$TMP_ROOT/fail-preview-tmp"
+set +e
+env RUN_DEMO_TEST_FAIL="" RUN_DEMO_TEST_PREVIEW_EXIT=1 TMPDIR="$TMP_ROOT/fail-preview-tmp" PYTHON=sh \
+  bash "$PKG/run-demo.sh" --preview-comment >"$OUT" 2>&1
+LAST_STATUS=$?
+set -e
+if [ "$LAST_STATUS" -eq 0 ]; then
+  fail "failing preview case should exit with a non-zero code"
+fi
+if ! grep -Fq "stub compact preview failed" "$OUT"; then
+  fail "failing preview case did not show the helper error"
+fi
+if ! grep -Fq "compact comment preview failed with code 1" "$OUT"; then
+  fail "failing preview case did not report the helper exit code"
+fi
+if grep -Fq "Demo check passed" "$OUT"; then
+  fail "failing preview case printed the final pass line"
+fi
+check_temp_removed "$TMP_ROOT/fail-preview-tmp" "failing preview case"
+echo "  [ok]   a failing preview helper fails clearly and removes the temporary repository"
+
 # Invalid --top value fails before any work.
 mkdir -p "$TMP_ROOT/bad-top-tmp"
 set +e
@@ -231,4 +284,4 @@ fi
 check_temp_removed "$TMP_ROOT/bad-top-tmp" "invalid --top case"
 echo "  [ok]   invalid --top value is rejected before any work"
 
-printf '\nrun-demo.sh tests passed: 5 cases.\n'
+printf '\nrun-demo.sh tests passed: 7 cases.\n'
