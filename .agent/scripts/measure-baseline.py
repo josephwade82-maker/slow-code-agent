@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Collect repeated baseline timings for one benchmark target and print a noise summary."""
 
+from __future__ import annotations
+
 import argparse
 import importlib.util
 import shutil

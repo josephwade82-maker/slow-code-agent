@@ -974,6 +974,26 @@ class PullRequestCommentWorkflowTests(unittest.TestCase):
             "the comment must still run when the regression gate fails the workflow",
         )
 
+    def test_comment_workflow_serializes_runs_per_pull_request_head(self):
+        workflow = load_workflow(GITHUB_COMMENT)
+        concurrency = workflow.get("concurrency") or {}
+        group = str(concurrency.get("group", ""))
+        self.assertIn(
+            "github.event.workflow_run.head_repository.full_name",
+            group,
+            "the comment concurrency group must key on the pull request repository",
+        )
+        self.assertIn(
+            "github.event.workflow_run.head_branch",
+            group,
+            "the comment concurrency group must key on the pull request branch",
+        )
+        self.assertEqual(
+            str(concurrency.get("cancel-in-progress")),
+            "true",
+            "a newer benchmark run must cancel an older comment run to avoid duplicate or stale comments",
+        )
+
     def test_comment_steps_run_after_artifact_and_pr_number(self):
         workflow = load_workflow(GITHUB_COMMENT)
         steps = job_steps(workflow, "comment")

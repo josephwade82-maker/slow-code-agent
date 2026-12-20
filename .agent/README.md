@@ -1,10 +1,10 @@
-# Slow-code benchmark agent (C / C++ / Objective-C)
+# Slow-code benchmark agent (C / C++ / Objective-C / Objective-C++)
 
 [![Package checks](https://github.com/josephwade82-maker/slow-code-agent/actions/workflows/package-tests.yml/badge.svg)](https://github.com/josephwade82-maker/slow-code-agent/actions/workflows/package-tests.yml)
 
 The **Package checks** badge shows the latest result of the `Package checks` workflow in `.github/workflows/package-tests.yml`. It turns green when the package tests and demo checks pass, and red when any of them fail. Click the badge to open the workflow runs.
 
-This package benchmarks C, C++ and Objective-C code, records the slowest functions across runs, and converts selected hotspots to Rust when a user asks for it.
+This package benchmarks C, C++, Objective-C and Objective-C++ code, records the slowest functions across runs, and converts selected hotspots to Rust when a user asks for it.
 
 It has two parts:
 
@@ -27,6 +27,7 @@ The agent package lives in `.agent/` (singular). Freebuff's normal project loade
 | `.agent/agents/cpp-rust-benchmarker.ts` | Freebuff custom agent definition and conversion rules. |
 | `.agent/config.json` | Benchmark targets, flags, thresholds and discovery settings. |
 | `.agent/scripts/bench.py` | Check setup (`doctor`), build, profile, parse, track, gate, select and mark hotspots. Python 3.9+, standard library only. |
+| `.agent/scripts/measure-baseline.py` | Measure run-to-run timing noise for one target without changing the registry or report. Python 3.9+, standard library only. |
 | `.agent/state/hotspots.json` | Hotspot registry with scores, history, regressions and conversion status. Commit this file. |
 | `.agent/state/HOTSPOTS.md` | Human-readable report generated from the registry. Commit this file. |
 | `.agent/ci/convert.mjs` | Headless Freebuff run for a conversion request, with post-run validation. |
@@ -50,7 +51,7 @@ The agent and its state are inside `.agent/`. The workflow files must be in `.gi
 - `python3` 3.9 or newer.
 - `gcc`, `g++`, `binutils` (`gprof`, `c++filt`). `gobjc` is needed for Objective-C (`.m`) targets and `gobjc++` for Objective-C++ (`.mm`) targets.
 - Rust toolchain (`rustc`, `cargo`) for conversions. The conversion job and the package checks workflow install it with rustup when it is missing. The benchmark job does not need Rust.
-- Node.js 22 or newer for conversions, package checks and the CI comment helper. The package checks job and the GitHub conversion job set up Node.js 22. The Forgejo jobs use the `node:24-bookworm` container, which includes Node.js.
+- Node.js 22 or newer for conversions, package checks and the CI comment helper. The GitHub package checks, conversion and comment jobs set up Node.js 22. The Forgejo jobs use the `node:24-bookworm` container, which includes Node.js.
 - A Freebuff/Codebuff API key for conversions only. The package checks workflow and the benchmark jobs do not use this secret.
 
 Ubuntu packages:
@@ -374,7 +375,7 @@ Top-level `cflags` replaces the defaults, so include `-O2 -g -pg` if you change 
 
 ### Option B: auto-discovery
 
-Leave `targets` as `[]` and keep `auto_discover: true`. `bench.py` scans `bench/`, `benchmarks/` and `perf/`, plus files whose names match `benchmark_name_pattern`, and treats every C/C++/Objective-C file with `main()` as a standalone benchmark. If a benchmark needs helper files or libraries, that auto target will fail; add an explicit target for it instead.
+Leave `targets` as `[]` and keep `auto_discover: true`. `bench.py` scans `bench/`, `benchmarks/` and `perf/`, plus files whose names match `benchmark_name_pattern`, and treats every C/C++/Objective-C/Objective-C++ file with `main()` as a standalone benchmark. If a benchmark needs helper files or libraries, that auto target will fail; add an explicit target for it instead.
 
 Auto-discovered targets that fail to build or link are listed as warnings and skipped. Explicit targets that fail make `bench.py run` exit with code 1.
 
@@ -653,7 +654,7 @@ Dry run resolves the selector with `bench.py select`, prints the selected hotspo
 - **GitHub:** Pull requests opened with the built-in `GITHUB_TOKEN` do not start other `pull_request` or `push` workflows. The conversion job already runs the benchmark after conversion. If you need the normal PR checks to run too, use a GitHub App token or a PAT for the push/PR steps.
 - **Forgejo:** The conversion job uses `FORGEJO_API_URL` and `github.token`. The bundled runner creates the PR through the Forgejo REST API. The automatic token must have permission to push conversion branches and open PRs. The checkouts set `persist-credentials: false`, and the tracking and conversion push steps supply the token only for that push. If the workflows fail to start in your container image, confirm the runner can pull `node:24-bookworm`, `data.forgejo.org/actions/checkout@v7` and `data.forgejo.org/forgejo/upload-artifact@v4`.
 - **Fork PRs:** Fork code runs only in the benchmark job, which needs no secrets. On GitHub, the trusted comment workflow posts the table comment from the uploaded artifact and treats report text as untrusted data. On Forgejo, no pull request comment is posted because trusted cross-run commenting and cross-run artifacts are not supported; the report stays in the job summary, log and the same-run artifact.
-- **Objective-C:** On Linux, install `gobjc` (`gobjc++` for `.mm`). `bench.py` adds `-std=gnu11` for `.m` files unless you set your own `-std=`. Apple frameworks and Cocoa are not available on Linux runners; targets that use them need a macOS runner with a working `gprof`, or a custom benchmark command.
+- **Objective-C and Objective-C++:** On Linux, install `gobjc` for `.m` files and `gobjc++` for `.mm` files. `bench.py` adds `-std=gnu11` for `.m` files unless you set your own `-std=`. Apple frameworks and Cocoa are not available on Linux runners; targets that use them need a macOS runner with a working `gprof`, or a custom benchmark command.
 - **Cost:** Benchmark runs are deterministic scripts and cost nothing. AI tokens are used only when someone triggers a conversion.
 - **No automatic conversion from benchmarks:** A benchmark run never edits product code. Rust conversion happens only from an explicit request, through the manual conversion job or a user request to the agent.
 
@@ -706,8 +707,8 @@ Package CI runs these commands in `.github/workflows/package-tests.yml` on every
 
 The Python, Node and setup tests do not need compilers, gprof, an API key, or outside network access, except the real-benchmark conversion test that runs `bench.py` with `gcc` and `gprof` and is skipped when either tool is missing. The comment test starts a local mock API server on `127.0.0.1`. The conversion tests need `git` and Python 3, use a fake local SDK, and run in temporary git repositories. The demo end-to-end test needs compilers and gprof as noted above, but still needs no API key or network access.
 
-- `tests/test_bench.py` covers new hotspot tracking, history and rank updates, regression details and the gate, mark status changes, doctor auto-target warnings and optional Objective-C compiler checks, failed runs that keep the existing tracking state, empty gprof profiles, child-process secret removal, and selector errors and exit codes.
-- `tests/test_workflows.py` parses the GitHub and Forgejo workflows and checks the exact step order, doctor and regression gate contracts, tool installs, conversion secrets and pull request providers, record and tracking commit steps, Forgejo artifact upload and comment limitation, checkout credentials, `REMOTE_URL` checkout URLs, trusted comment steps, missing-report comment handling, job summary sanitization, Node.js 22 setup for GitHub jobs that run Node, pinned GitHub Action commit SHAs, package CI coverage and `bash -n` syntax for every workflow `run` step.
+- `tests/test_bench.py` covers new hotspot tracking, history and rank updates, regression details and the gate, mark status changes, doctor auto-target warnings and optional Objective-C and Objective-C++ compiler checks, failed runs that keep the existing tracking state, empty gprof profiles, child-process secret removal, selector errors and exit codes, and the baseline noise helper.
+- `tests/test_workflows.py` parses the GitHub and Forgejo workflows and checks the exact step order, doctor and regression gate contracts, tool installs, conversion secrets and pull request providers, record and tracking commit steps, Forgejo artifact upload and comment limitation, checkout credentials, `REMOTE_URL` checkout URLs, trusted comment steps, comment workflow concurrency, missing-report comment handling, job summary sanitization, Node.js 22 setup for GitHub jobs that run Node, pinned GitHub Action commit SHAs, package CI coverage and `bash -n` syntax for every workflow `run` step.
 - `tests/test_comment_pr.mjs` covers creating and updating the sticky comment, compact mode with config, environment and command-line overrides, the hidden-row note, `--preview` with missing, unreadable, empty and malformed reports, sanitizing untrusted report text for comments and job summaries, replacing a stale comment when no fresh report exists, and the read-only token soft-fail path.
 - `tests/test_convert.mjs` covers conversion safeguards: protected agent, workflow and state files, registry restore after agent edits, allowed and rejected config changes including auto-discovered targets becoming explicit, the trusted `bench.py` copy, post-benchmark protected file and config checks, secret removal from test commands, agent and test-command commit rejection, renamed protected agent scripts, already-converted hotspot rejection, post-test file changes, required test commands, and benchmark target checks. It also runs one integration test with the real `.agent/scripts/bench.py` that compiles and profiles a C benchmark, marks the verified hotspot and writes the conversion summary; this test is skipped when `gcc` or `gprof` is missing.
 - `tests/test_open_pr.mjs` covers opening GitHub and Forgejo pull requests, body file and default body handling, body truncation, step summary links, token and repository fallbacks, deriving the API URL from `GITHUB_SERVER_URL` and `FORGEJO_SERVER_URL`, failing when no API URL can be derived, a clear error for an unreadable body file, treating an existing pull request (HTTP 422) as success, ignoring other 422 errors, the permission hint for blocked pull request creation, generic API errors, and invalid argument or token failures.

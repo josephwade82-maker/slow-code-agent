@@ -110,7 +110,7 @@ You can also check the default setup re-run behavior. Run `./setup.sh --repo /tm
 
 Use this walkthrough to test the conversion runner before you use a remote repository and workflow. Run it in a disposable repository, such as `/tmp/slow-code-demo` from the local steps above.
 
-The runner needs Node.js 22 or newer, Python 3, git, the C/C++/Objective-C compilers, `gprof`, and the Rust toolchain (`rustc` and `cargo`). It also needs a Freebuff/Codebuff API key. Create a key at <https://www.codebuff.com/api-keys>.
+The runner needs Node.js 22 or newer, Python 3, git, the C/C++/Objective-C/Objective-C++ compilers, `gprof`, and the Rust toolchain (`rustc` and `cargo`). It also needs a Freebuff/Codebuff API key. Create a key at <https://www.codebuff.com/api-keys>.
 
 1. Start from a committed baseline. Commit the product files and the current hotspot state, and make a local test branch:
 
@@ -234,7 +234,7 @@ The conversion job already reruns the benchmark after the conversion. The option
 
 ## Conversion pull request review checks
 
-Use this checklist during the live test. Do not rely on the green CI check alone. CI proves that the build, benchmark and listed tests pass. It does not prove that the Rust code returns the same results as the old C, C++ or Objective-C code.
+Use this checklist during the live test. Do not rely on the green CI check alone. CI proves that the build, benchmark and listed tests pass. It does not prove that the Rust code returns the same results as the old C, C++, Objective-C or Objective-C++ code.
 
 ### 1. Scope and changed files
 
@@ -261,7 +261,7 @@ Read every new or changed `.rs` file.
 
 ### 3. Build wiring and one definition
 
-- Confirm that the old C, C++ or Objective-C definition is removed or guarded. There must be one definition at link time, not two.
+- Confirm that the old C, C++, Objective-C or Objective-C++ definition is removed or guarded. There must be one definition at link time, not two.
 - Confirm that public headers and function signatures stay the same, so callers do not need source changes.
 - Confirm that the existing build links the Rust library for every affected target. Check `.agent/config.json` and other build changes.
 - Check that compile and link flags still include `-pg` and `-g` for benchmark targets.
@@ -271,7 +271,7 @@ Read every new or changed `.rs` file.
 
 Read the **Tests run** section, then run the commands on the pull request branch in a fresh checkout.
 
-- Confirm that the test build links the Rust code. Inspect `tests/run_tests.sh` and the changed test source. The build must compile and link the Rust static library, for example with `-L... -l...` or the archive path. The test must call the Rust function and must not include or compile the old C/C++/Objective-C definition.
+- Confirm that the test build links the Rust code. Inspect `tests/run_tests.sh` and the changed test source. The build must compile and link the Rust static library, for example with `-L... -l...` or the archive path. The test must call the Rust function and must not include or compile the old C/C++/Objective-C/Objective-C++ definition.
 - Run the existing suite: `sh tests/run_tests.sh`. Confirm that the output shows the Rust-linked test passing. If the test still links the old C code, or links both old and new definitions, reject the pull request.
 - Confirm that the tests call the new Rust code and check its output. A test that only runs the benchmark is not enough.
 - Confirm that the tests compare results against known reference outputs or against the old C code. For `slow_c`, `slow_cpp`, `slow_objc` and `slow_objcpp`, test edge cases such as `0`, `1`, a small value (for example `16`) and a large value (for example `1000`). The returned checksum must match the old result.

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Headless Freebuff runner for the C/C++/Objective-C slow-code agent.",
+  "description": "Headless Freebuff runner for the C/C++/Objective-C/Objective-C++ slow-code agent.",
   "dependencies": {
     "@codebuff/sdk": "0.10.7"
   }

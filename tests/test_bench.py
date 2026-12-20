@@ -7,10 +7,12 @@ Run from the package folder:
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import types
@@ -20,6 +22,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCH_PATH = ROOT / ".agent" / "scripts" / "bench.py"
+MEASURE_PATH = ROOT / ".agent" / "scripts" / "measure-baseline.py"
 
 spec = importlib.util.spec_from_file_location("slow_code_bench", BENCH_PATH)
 bench = importlib.util.module_from_spec(spec)
@@ -580,6 +583,40 @@ class ChildEnvironmentTests(unittest.TestCase):
         self.assertEqual(env.get("SAFE_VALUE"), "keep")
         for key in secrets:
             self.assertNotIn(key, env)
+
+
+class MeasureBaselineTests(unittest.TestCase):
+    def test_help_runs_without_a_repository(self):
+        result = subprocess.run(
+            [sys.executable, str(MEASURE_PATH), "--help"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--target", result.stdout)
+        self.assertIn("--samples", result.stdout)
+
+    def test_rejects_non_positive_sample_count(self):
+        result = subprocess.run(
+            [sys.executable, str(MEASURE_PATH), "--samples", "0"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--samples must be a positive number", result.stderr)
+
+    def test_python_scripts_parse_with_python_39_grammar(self):
+        for path in (BENCH_PATH, MEASURE_PATH):
+            with self.subTest(script=path.name):
+                source = path.read_text(encoding="utf-8")
+                ast.parse(source, filename=str(path), feature_version=(3, 9))
+                self.assertIn(
+                    "from __future__ import annotations",
+                    source,
+                    f"{path.name} must defer annotation evaluation for Python 3.9",
+                )
 
 
 if __name__ == "__main__":

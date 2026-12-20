@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark C, C++ and Objective-C code with gprof and track the slowest functions.
+"""Benchmark C, C++, Objective-C and Objective-C++ code with gprof and track the slowest functions.
 
 The script is dependency-free (Python 3.9+). It compiles configured benchmark
 targets with profiling enabled, runs them, parses gprof output, updates the
@@ -2040,7 +2040,7 @@ def cmd_mark(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Benchmark C/C++/Objective-C code and track the slowest functions for Rust conversion."
+        description="Benchmark C/C++/Objective-C/Objective-C++ code and track the slowest functions for Rust conversion."
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
