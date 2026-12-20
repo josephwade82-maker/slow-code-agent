@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-20T14:30:13Z",
+  "updated_at": "2026-12-20T14:37:34Z",
   "last_run": {
-    "id": "a0ebf172786d",
-    "at": "2026-12-20T14:30:13Z",
-    "commit": "bfbac8b42f1a",
+    "id": "1938efc3dfef",
+    "at": "2026-12-20T14:37:34Z",
+    "commit": "34c20cdc3aad",
     "branch": "main",
     "status": "ok",
     "targets": [
@@ -18,9 +18,9 @@
         "auto": true,
         "runs": 1,
         "hotspot_count": 1,
-        "elapsed_seconds": 0.5653,
-        "total_self_seconds": 0.52,
-        "duration_seconds": 0.607,
+        "elapsed_seconds": 0.5145,
+        "total_self_seconds": 0.48,
+        "duration_seconds": 0.55,
         "log": ".agent/build/bench-bench_c-c/run.log",
         "message": ""
       },
@@ -34,9 +34,9 @@
         "auto": true,
         "runs": 1,
         "hotspot_count": 1,
-        "elapsed_seconds": 0.5653,
-        "total_self_seconds": 0.52,
-        "duration_seconds": 0.621,
+        "elapsed_seconds": 0.5146,
+        "total_self_seconds": 0.48,
+        "duration_seconds": 0.562,
         "log": ".agent/build/bench-bench_cpp-cpp/run.log",
         "message": ""
       },
@@ -50,9 +50,9 @@
         "auto": true,
         "runs": 1,
         "hotspot_count": 1,
-        "elapsed_seconds": 0.5655,
-        "total_self_seconds": 0.5,
-        "duration_seconds": 0.607,
+        "elapsed_seconds": 0.5145,
+        "total_self_seconds": 0.49,
+        "duration_seconds": 0.551,
         "log": ".agent/build/bench-bench_objc-objc/run.log",
         "message": ""
       },
@@ -66,14 +66,14 @@
         "auto": true,
         "runs": 1,
         "hotspot_count": 1,
-        "elapsed_seconds": 0.5656,
-        "total_self_seconds": 0.54,
-        "duration_seconds": 0.62,
+        "elapsed_seconds": 0.5146,
+        "total_self_seconds": 0.48,
+        "duration_seconds": 0.562,
         "log": ".agent/build/bench-bench_objcpp-objcpp/run.log",
         "message": ""
       }
     ],
-    "total_self_seconds": 2.08,
+    "total_self_seconds": 1.93,
     "hotspot_count": 4,
     "new_hotspot_ids": [],
     "regressed_hotspot_ids": [],
@@ -91,34 +91,111 @@
   },
   "hotspots": [
     {
-      "id": "f15572c45fa6",
-      "first_seen": "2026-12-20T14:12:51Z",
+      "id": "61c231599d21",
+      "first_seen": "2026-12-19T23:17:28Z",
       "status": "open",
       "converted": null,
-      "target": "bench-bench_objcpp-objcpp",
-      "function": "slow_objcpp(unsigned int)",
-      "language": "objcpp",
-      "file": "demo/bench/bench_objcpp.mm",
-      "line": 19,
+      "target": "bench-bench_objc-objc",
+      "function": "slow_objc",
+      "language": "objc",
+      "file": "demo/bench/bench_objc.m",
+      "line": 24,
       "file_source": "gprof-line",
-      "self_seconds": 0.54,
+      "self_seconds": 0.49,
       "percent": 100.0,
       "calls": 1,
-      "last_seen": "2026-12-20T14:30:13Z",
-      "runs_seen": 5,
-      "last_run_id": "a0ebf172786d",
+      "last_seen": "2026-12-20T14:37:34Z",
+      "runs_seen": 13,
+      "last_run_id": "1938efc3dfef",
       "last_rank": 1,
       "history": [
+        {
+          "run_id": "4e716a8c2ded",
+          "at": "2026-12-19T23:17:28Z",
+          "commit": "038a027e8c0e",
+          "self_seconds": 0.89,
+          "percent": 100.0,
+          "rank": 3,
+          "calls": 1,
+          "line": 23,
+          "file": "demo/bench/bench_objc.m"
+        },
+        {
+          "run_id": "4f068ec0107c",
+          "at": "2026-12-20T13:12:37Z",
+          "commit": "acee3e8f4a08",
+          "self_seconds": 0.65,
+          "percent": 100.0,
+          "rank": 2,
+          "calls": 1,
+          "line": 21,
+          "file": "demo/bench/bench_objc.m"
+        },
+        {
+          "run_id": "48612e2f86d5",
+          "at": "2026-12-20T13:14:53Z",
+          "commit": "a7ad2fe4fef2",
+          "self_seconds": 0.49,
+          "percent": 100.0,
+          "rank": 3,
+          "calls": 1,
+          "line": 19,
+          "file": "demo/bench/bench_objc.m"
+        },
+        {
+          "run_id": "42516d755b14",
+          "at": "2026-12-20T13:54:36Z",
+          "commit": "8654b9e426ef",
+          "self_seconds": 0.71,
+          "percent": 100.0,
+          "rank": 2,
+          "calls": 1,
+          "line": 17,
+          "file": "demo/bench/bench_objc.m"
+        },
+        {
+          "run_id": "a5db26e29c8d",
+          "at": "2026-12-20T13:58:17Z",
+          "commit": "2018c4a0ec5b",
+          "self_seconds": 0.66,
+          "percent": 100.0,
+          "rank": 3,
+          "calls": 1,
+          "line": 23,
+          "file": "demo/bench/bench_objc.m"
+        },
+        {
+          "run_id": "064b246e9d29",
+          "at": "2026-12-20T14:05:45Z",
+          "commit": "075f88a059f3",
+          "self_seconds": 0.41,
+          "percent": 100.0,
+          "rank": 3,
+          "calls": 1,
+          "line": 19,
+          "file": "demo/bench/bench_objc.m"
+        },
+        {
+          "run_id": "e97083829fca",
+          "at": "2026-12-20T14:07:51Z",
+          "commit": "39366c522c38",
+          "self_seconds": 0.9,
+          "percent": 100.0,
+          "rank": 2,
+          "calls": 1,
+          "line": 23,
+          "file": "demo/bench/bench_objc.m"
+        },
         {
           "run_id": "b9a51a6aac66",
           "at": "2026-12-20T14:12:51Z",
           "commit": "962f5767f889",
-          "self_seconds": 0.41,
+          "self_seconds": 0.43,
           "percent": 100.0,
-          "rank": 4,
+          "rank": 3,
           "calls": 1,
           "line": 19,
-          "file": "demo/bench/bench_objcpp.mm"
+          "file": "demo/bench/bench_objc.m"
         },
         {
           "run_id": "d5e5ddfefccd",
@@ -126,43 +203,54 @@
           "commit": "bed00fd841d2",
           "self_seconds": 0.9,
           "percent": 100.0,
-          "rank": 3,
+          "rank": 2,
           "calls": 1,
           "line": 23,
-          "file": "demo/bench/bench_objcpp.mm"
+          "file": "demo/bench/bench_objc.m"
         },
         {
           "run_id": "62e92617a84f",
           "at": "2026-12-20T14:21:02Z",
           "commit": "711cb5fc314e",
-          "self_seconds": 0.41,
+          "self_seconds": 0.4,
           "percent": 100.0,
-          "rank": 2,
+          "rank": 4,
           "calls": 1,
           "line": 19,
-          "file": "demo/bench/bench_objcpp.mm"
+          "file": "demo/bench/bench_objc.m"
         },
         {
           "run_id": "d3d36512b630",
           "at": "2026-12-20T14:25:57Z",
           "commit": "bf6487045127",
-          "self_seconds": 0.51,
+          "self_seconds": 0.54,
           "percent": 100.0,
-          "rank": 3,
+          "rank": 1,
           "calls": 1,
-          "line": 23,
-          "file": "demo/bench/bench_objcpp.mm"
+          "line": 24,
+          "file": "demo/bench/bench_objc.m"
         },
         {
           "run_id": "a0ebf172786d",
           "at": "2026-12-20T14:30:13Z",
           "commit": "bfbac8b42f1a",
-          "self_seconds": 0.54,
+          "self_seconds": 0.5,
+          "percent": 100.0,
+          "rank": 4,
+          "calls": 1,
+          "line": 23,
+          "file": "demo/bench/bench_objc.m"
+        },
+        {
+          "run_id": "1938efc3dfef",
+          "at": "2026-12-20T14:37:34Z",
+          "commit": "34c20cdc3aad",
+          "self_seconds": 0.49,
           "percent": 100.0,
           "rank": 1,
           "calls": 1,
-          "line": 19,
-          "file": "demo/bench/bench_objcpp.mm"
+          "line": 24,
+          "file": "demo/bench/bench_objc.m"
         }
       ]
     },
@@ -177,12 +265,12 @@
       "file": "demo/bench/bench_c.c",
       "line": 16,
       "file_source": "gprof-line",
-      "self_seconds": 0.52,
+      "self_seconds": 0.48,
       "percent": 100.0,
       "calls": 1,
-      "last_seen": "2026-12-20T14:30:13Z",
-      "runs_seen": 12,
-      "last_run_id": "a0ebf172786d",
+      "last_seen": "2026-12-20T14:37:34Z",
+      "runs_seen": 13,
+      "last_run_id": "1938efc3dfef",
       "last_rank": 2,
       "history": [
         {
@@ -316,6 +404,17 @@
           "calls": 1,
           "line": 16,
           "file": "demo/bench/bench_c.c"
+        },
+        {
+          "run_id": "1938efc3dfef",
+          "at": "2026-12-20T14:37:34Z",
+          "commit": "34c20cdc3aad",
+          "self_seconds": 0.48,
+          "percent": 100.0,
+          "rank": 2,
+          "calls": 1,
+          "line": 16,
+          "file": "demo/bench/bench_c.c"
         }
       ]
     },
@@ -328,14 +427,14 @@
       "function": "slow_cpp(unsigned int)",
       "language": "cpp",
       "file": "demo/bench/bench_cpp.cpp",
-      "line": 16,
+      "line": 20,
       "file_source": "gprof-line",
-      "self_seconds": 0.52,
+      "self_seconds": 0.48,
       "percent": 100.0,
       "calls": 1,
-      "last_seen": "2026-12-20T14:30:13Z",
-      "runs_seen": 12,
-      "last_run_id": "a0ebf172786d",
+      "last_seen": "2026-12-20T14:37:34Z",
+      "runs_seen": 13,
+      "last_run_id": "1938efc3dfef",
       "last_rank": 3,
       "history": [
         {
@@ -469,115 +568,49 @@
           "calls": 1,
           "line": 16,
           "file": "demo/bench/bench_cpp.cpp"
+        },
+        {
+          "run_id": "1938efc3dfef",
+          "at": "2026-12-20T14:37:34Z",
+          "commit": "34c20cdc3aad",
+          "self_seconds": 0.48,
+          "percent": 100.0,
+          "rank": 3,
+          "calls": 1,
+          "line": 20,
+          "file": "demo/bench/bench_cpp.cpp"
         }
       ]
     },
     {
-      "id": "61c231599d21",
-      "first_seen": "2026-12-19T23:17:28Z",
+      "id": "f15572c45fa6",
+      "first_seen": "2026-12-20T14:12:51Z",
       "status": "open",
       "converted": null,
-      "target": "bench-bench_objc-objc",
-      "function": "slow_objc",
-      "language": "objc",
-      "file": "demo/bench/bench_objc.m",
+      "target": "bench-bench_objcpp-objcpp",
+      "function": "slow_objcpp(unsigned int)",
+      "language": "objcpp",
+      "file": "demo/bench/bench_objcpp.mm",
       "line": 23,
       "file_source": "gprof-line",
-      "self_seconds": 0.5,
+      "self_seconds": 0.48,
       "percent": 100.0,
       "calls": 1,
-      "last_seen": "2026-12-20T14:30:13Z",
-      "runs_seen": 12,
-      "last_run_id": "a0ebf172786d",
+      "last_seen": "2026-12-20T14:37:34Z",
+      "runs_seen": 6,
+      "last_run_id": "1938efc3dfef",
       "last_rank": 4,
       "history": [
-        {
-          "run_id": "4e716a8c2ded",
-          "at": "2026-12-19T23:17:28Z",
-          "commit": "038a027e8c0e",
-          "self_seconds": 0.89,
-          "percent": 100.0,
-          "rank": 3,
-          "calls": 1,
-          "line": 23,
-          "file": "demo/bench/bench_objc.m"
-        },
-        {
-          "run_id": "4f068ec0107c",
-          "at": "2026-12-20T13:12:37Z",
-          "commit": "acee3e8f4a08",
-          "self_seconds": 0.65,
-          "percent": 100.0,
-          "rank": 2,
-          "calls": 1,
-          "line": 21,
-          "file": "demo/bench/bench_objc.m"
-        },
-        {
-          "run_id": "48612e2f86d5",
-          "at": "2026-12-20T13:14:53Z",
-          "commit": "a7ad2fe4fef2",
-          "self_seconds": 0.49,
-          "percent": 100.0,
-          "rank": 3,
-          "calls": 1,
-          "line": 19,
-          "file": "demo/bench/bench_objc.m"
-        },
-        {
-          "run_id": "42516d755b14",
-          "at": "2026-12-20T13:54:36Z",
-          "commit": "8654b9e426ef",
-          "self_seconds": 0.71,
-          "percent": 100.0,
-          "rank": 2,
-          "calls": 1,
-          "line": 17,
-          "file": "demo/bench/bench_objc.m"
-        },
-        {
-          "run_id": "a5db26e29c8d",
-          "at": "2026-12-20T13:58:17Z",
-          "commit": "2018c4a0ec5b",
-          "self_seconds": 0.66,
-          "percent": 100.0,
-          "rank": 3,
-          "calls": 1,
-          "line": 23,
-          "file": "demo/bench/bench_objc.m"
-        },
-        {
-          "run_id": "064b246e9d29",
-          "at": "2026-12-20T14:05:45Z",
-          "commit": "075f88a059f3",
-          "self_seconds": 0.41,
-          "percent": 100.0,
-          "rank": 3,
-          "calls": 1,
-          "line": 19,
-          "file": "demo/bench/bench_objc.m"
-        },
-        {
-          "run_id": "e97083829fca",
-          "at": "2026-12-20T14:07:51Z",
-          "commit": "39366c522c38",
-          "self_seconds": 0.9,
-          "percent": 100.0,
-          "rank": 2,
-          "calls": 1,
-          "line": 23,
-          "file": "demo/bench/bench_objc.m"
-        },
         {
           "run_id": "b9a51a6aac66",
           "at": "2026-12-20T14:12:51Z",
           "commit": "962f5767f889",
-          "self_seconds": 0.43,
+          "self_seconds": 0.41,
           "percent": 100.0,
-          "rank": 3,
+          "rank": 4,
           "calls": 1,
           "line": 19,
-          "file": "demo/bench/bench_objc.m"
+          "file": "demo/bench/bench_objcpp.mm"
         },
         {
           "run_id": "d5e5ddfefccd",
@@ -585,43 +618,54 @@
           "commit": "bed00fd841d2",
           "self_seconds": 0.9,
           "percent": 100.0,
-          "rank": 2,
+          "rank": 3,
           "calls": 1,
           "line": 23,
-          "file": "demo/bench/bench_objc.m"
+          "file": "demo/bench/bench_objcpp.mm"
         },
         {
           "run_id": "62e92617a84f",
           "at": "2026-12-20T14:21:02Z",
           "commit": "711cb5fc314e",
-          "self_seconds": 0.4,
+          "self_seconds": 0.41,
           "percent": 100.0,
-          "rank": 4,
+          "rank": 2,
           "calls": 1,
           "line": 19,
-          "file": "demo/bench/bench_objc.m"
+          "file": "demo/bench/bench_objcpp.mm"
         },
         {
           "run_id": "d3d36512b630",
           "at": "2026-12-20T14:25:57Z",
           "commit": "bf6487045127",
-          "self_seconds": 0.54,
+          "self_seconds": 0.51,
           "percent": 100.0,
-          "rank": 1,
+          "rank": 3,
           "calls": 1,
-          "line": 24,
-          "file": "demo/bench/bench_objc.m"
+          "line": 23,
+          "file": "demo/bench/bench_objcpp.mm"
         },
         {
           "run_id": "a0ebf172786d",
           "at": "2026-12-20T14:30:13Z",
           "commit": "bfbac8b42f1a",
-          "self_seconds": 0.5,
+          "self_seconds": 0.54,
+          "percent": 100.0,
+          "rank": 1,
+          "calls": 1,
+          "line": 19,
+          "file": "demo/bench/bench_objcpp.mm"
+        },
+        {
+          "run_id": "1938efc3dfef",
+          "at": "2026-12-20T14:37:34Z",
+          "commit": "34c20cdc3aad",
+          "self_seconds": 0.48,
           "percent": 100.0,
           "rank": 4,
           "calls": 1,
           "line": 23,
-          "file": "demo/bench/bench_objc.m"
+          "file": "demo/bench/bench_objcpp.mm"
         }
       ]
     }
