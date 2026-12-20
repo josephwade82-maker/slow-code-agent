@@ -187,10 +187,10 @@ if [ "$LAST_RC" -eq 0 ]; then
     && grep -Fq "Doctor passed." "$OUT"; then
     pass "re-run keeps data files, updates managed files and workflows, and runs doctor"
   else
-    fail "re-run keeps data files, updates managed files and runs doctor"
+    fail "re-run keeps data files, updates managed files and workflows, and runs doctor"
   fi
 else
-  fail "re-run keeps data files, updates managed files and runs doctor"
+  fail "re-run keeps data files, updates managed files and workflows, and runs doctor"
 fi
 
 # Missing package files stop install before copying
@@ -347,7 +347,7 @@ cp -R "$GOOD_BIN" "$BAD_OBJC"
 cat > "$BAD_OBJC/gcc" <<'TOOL'
 #!/bin/sh
 case " $* " in
-  *.m*) exit 1 ;;
+  *"probe.m "*) exit 1 ;;
 esac
 exit 0
 TOOL
@@ -356,10 +356,32 @@ run_setup "$BAD_OBJC" "$SETUP" --check
 if [ "$LAST_RC" -eq 0 ] \
   && grep -Fq "Objective-C compiler support" "$OUT" \
   && grep -Fq "install gobjc" "$OUT" \
+  && ! grep -Fq "install gobjc++" "$OUT" \
   && grep -Fq "Tool check passed." "$OUT"; then
   pass "--check warns when Objective-C support is missing"
 else
   fail "--check warns when Objective-C support is missing"
+fi
+
+# --check warns when Objective-C++ support is missing but C and C++ work
+BAD_OBJCXX="$TMP_ROOT/bad-objcpp-bin"
+cp -R "$GOOD_BIN" "$BAD_OBJCXX"
+cat > "$BAD_OBJCXX/g++" <<'TOOL'
+#!/bin/sh
+case " $* " in
+  *"probe.mm "*) exit 1 ;;
+esac
+exit 0
+TOOL
+chmod +x "$BAD_OBJCXX/g++"
+run_setup "$BAD_OBJCXX" "$SETUP" --check
+if [ "$LAST_RC" -eq 0 ] \
+  && grep -Fq "Objective-C++ compiler support" "$OUT" \
+  && grep -Fq "install gobjc++" "$OUT" \
+  && grep -Fq "Tool check passed." "$OUT"; then
+  pass "--check warns when Objective-C++ support is missing"
+else
+  fail "--check warns when Objective-C++ support is missing"
 fi
 
 # --check does not copy files into a target
@@ -401,6 +423,21 @@ if [ "$LAST_RC" -eq 1 ] \
   pass "--check fails when rustc cannot run"
 else
   fail "--check fails when rustc cannot run"
+fi
+
+# A failed doctor check shows the doctor error and a useful rerun command
+BAD_DOCTOR_TARGET="$TMP_ROOT/bad-doctor-repo"
+mkdir -p "$BAD_DOCTOR_TARGET/.git" "$BAD_DOCTOR_TARGET/src"
+printf 'int main(void) { return 0; }\n' > "$BAD_DOCTOR_TARGET/src/sample.c"
+run_setup "$GOOD_BIN" "$SETUP" --repo "$BAD_DOCTOR_TARGET"
+if [ "$LAST_RC" -eq 1 ] \
+  && grep -Fq "No benchmark targets found" "$OUT" \
+  && grep -Fq "Files were installed, but the project check (bench.py doctor) failed." "$OUT" \
+  && grep -Fq "then run python3 .agent/scripts/bench.py doctor" "$OUT" \
+  && [ -f "$BAD_DOCTOR_TARGET/.agent/scripts/bench.py" ]; then
+  pass "doctor failure reports the error, keeps files and shows the rerun command"
+else
+  fail "doctor failure reports the error, keeps files and shows the rerun command"
 fi
 
 # A failed required tool check still installs files and exits 1
