@@ -300,7 +300,11 @@ function listChangedFiles(root) {
     const file = entry.slice(3)
     if (!file) continue
     files.push(file)
-    if (code.includes('R') || code.includes('C')) i += 1
+    if (code.includes('R') || code.includes('C')) {
+      const original = entries[i + 1]
+      if (original) files.push(original)
+      i += 1
+    }
   }
   return files
 }
@@ -480,8 +484,10 @@ async function main() {
       '.agent/ci/open-pr.mjs',
       '.agent/ci/comment-pr.mjs',
       '.agent/ci/sanitize-markdown.mjs',
+      '.agent/ci/publish-conversion.sh',
       '.agent/ci/package.json',
       '.agent/ci/package-lock.json',
+      '.agent/scripts/measure-baseline.py',
       '.agent/agents/cpp-rust-benchmarker.ts',
       '.agent/README.md',
       '.agent/.gitignore',
