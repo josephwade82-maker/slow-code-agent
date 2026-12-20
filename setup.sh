@@ -60,7 +60,9 @@ REQUIRED_PACKAGE_FILES=(
   ".agent/config.json"
   ".agent/agents/cpp-rust-benchmarker.ts"
   ".agent/scripts/bench.py"
+  ".agent/scripts/measure-baseline.py"
   ".agent/ci/convert.mjs"
+  ".agent/ci/publish-conversion.sh"
   ".agent/ci/open-pr.mjs"
   ".agent/ci/comment-pr.mjs"
   ".agent/ci/sanitize-markdown.mjs"
@@ -81,18 +83,22 @@ SELF_CHECK_EXTRA_FILES=(
   "demo/bench/bench_c.c"
   "demo/bench/bench_cpp.cpp"
   "demo/bench/bench_objc.m"
+  "demo/bench/bench_objcpp.mm"
   "demo/tests/run_tests.sh"
   "demo/tests/test_c.c"
   "demo/tests/test_cpp.cpp"
   "demo/tests/test_objc.m"
+  "demo/tests/test_objcpp.mm"
   "tests/test_bench.py"
   "tests/test_workflows.py"
   "tests/test_comment_pr.mjs"
   "tests/test_convert.mjs"
   "tests/test_open_pr.mjs"
+  "tests/test_publish_conversion.sh"
   "tests/test_setup.sh"
   "tests/test_run_demo.sh"
   "tests/test_verify_demo.sh"
+  "tests/test_prepare_demo_repo.sh"
   "tests/test_demo_e2e.sh"
 )
 
@@ -332,7 +338,7 @@ SH
   printf '# Demo\n' > "$demo_pkg/demo/README.md"
   cat > "$demo_pkg/demo/tests/run_tests.sh" <<'SH'
 #!/bin/sh
-echo "demo tests passed: C, C++ and Objective-C"
+echo "demo tests passed: C, C++, Objective-C and Objective-C++"
 SH
   cat > "$demo_pkg/setup.sh" <<'SH'
 #!/bin/sh
@@ -363,10 +369,10 @@ case "$command" in
   doctor) echo "Doctor passed." ;;
   run)
     mkdir -p "$repo/.agent/state"
-    printf '# Slow-code hotspots\n\nslow_c\nslow_cpp\nslow_objc\n' > "$repo/.agent/state/HOTSPOTS.md"
+    printf '# Slow-code hotspots\n\nslow_c\nslow_cpp\nslow_objc\nslow_objcpp\n' > "$repo/.agent/state/HOTSPOTS.md"
     echo "Tracker run done."
     ;;
-  list) echo "slow_c slow_cpp slow_objc" ;;
+  list) echo "slow_c slow_cpp slow_objc slow_objcpp" ;;
   gate) echo "regression gate is off (tracking-only mode)." ;;
   *) echo "unexpected bench.py command: $command" >&2; exit 1 ;;
 esac
@@ -391,8 +397,8 @@ SH
     && grep -Fq "5/7 Run tracker" "$out" \
     && grep -Fq "6/7 Check report" "$out" \
     && grep -Fq "7/7 Run regression gate" "$out" \
-    && grep -Fq "demo tests passed: C, C++ and Objective-C" "$out" \
-    && grep -Fq "Report contains slow_c, slow_cpp and slow_objc." "$out" \
+    && grep -Fq "demo tests passed: C, C++, Objective-C and Objective-C++" "$out" \
+    && grep -Fq "Report contains slow_c, slow_cpp, slow_objc and slow_objcpp." "$out" \
     && grep -Fq "Regression gate passed in tracking-only mode." "$out" \
     && grep -Fq "Demo check passed: setup, tool check, sample tests, tracker, report and gate." "$out" \
     && [ "$run_demo_clean" -eq 1 ]; then
@@ -810,7 +816,7 @@ install_agent_tree() {
     copy_managed_file "$SCRIPT_FILE" "$dest_setup" ".agent/setup.sh"
   fi
 
-  chmod +x "$dest_agent/setup.sh" "$dest_agent/scripts/bench.py" "$dest_agent/ci/convert.mjs" "$dest_agent/ci/open-pr.mjs" "$dest_agent/ci/comment-pr.mjs" 2>/dev/null || true
+  chmod +x "$dest_agent/setup.sh" "$dest_agent/scripts/bench.py" "$dest_agent/scripts/measure-baseline.py" "$dest_agent/ci/convert.mjs" "$dest_agent/ci/publish-conversion.sh" "$dest_agent/ci/open-pr.mjs" "$dest_agent/ci/comment-pr.mjs" 2>/dev/null || true
 }
 
 install_workflow() {
