@@ -10,6 +10,7 @@ and its gate.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import unittest
 from dataclasses import dataclass
@@ -254,6 +255,7 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
             "GitHub": [
                 "Check out repository",
                 "Set up Python",
+                "Set up Node.js",
                 "Install benchmark tools",
                 "Check benchmark setup",
                 "Run benchmark tracker",
@@ -333,7 +335,10 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
                 steps = job_steps(workflow, "benchmark")
                 gate_index, gate = find_named_step(steps, "Check regression gate")
 
-                self.assertEqual(step_command(gate).strip(), expected_command)
+                gate_lines = step_command(gate).strip().splitlines()
+                if platform == "Forgejo":
+                    self.assertEqual(gate_lines[0].strip(), "unset FORGEJO_TOKEN GITHUB_TOKEN")
+                self.assertEqual(gate_lines[-1].strip(), expected_command)
                 self.assertNotIn(
                     "if",
                     gate,
@@ -576,7 +581,9 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
         )
         push_step = convert_steps[push]
         self.assertIn("TOKEN", push_step.get("env") or {})
-        self.assertIn("credential.helper", step_command(push_step))
+        self.assertEqual(step_command(push_step), "bash .agent/ci/publish-conversion.sh")
+        helper = (ROOT / ".agent" / "ci" / "publish-conversion.sh").read_text(encoding="utf-8")
+        self.assertIn("credential.helper", helper)
 
     def test_job_summaries_sanitize_report_text(self):
         for platform, path in self.WORKFLOWS:
@@ -648,6 +655,8 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
         for job_name, step_name in (
             ("benchmark", "Check benchmark setup"),
             ("benchmark", "Run benchmark tracker"),
+            ("benchmark", "Publish job summary"),
+            ("benchmark", "Check regression gate"),
             ("convert", "Install agent dependencies"),
             ("convert", "Ask Freebuff to convert slow code to Rust"),
         ):
@@ -706,15 +715,28 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
                     ask_index,
                     "push and PR creation must run after the conversion",
                 )
-                self.assertIn("open-pr.mjs", push_command)
-                self.assertIn(f"--provider {providers[platform]}", push_command)
-                self.assertIn("--body-file .agent/out/convert-summary.md", push_command)
-                self.assertIn("credential.helper", push_command)
-                self.assertIn("Refusing to commit changes to agent automation files", push_command)
-                self.assertIn('git commit -m "feat(agent): convert slow code to Rust"', push_command)
-                self.assertIn("Opening the pull request failed", push_command)
-                self.assertIn('push origin --delete "$BRANCH"', push_command)
-                self.assertIn("TOKEN", push_step.get("env") or {})
+                self.assertEqual(push_command, "bash .agent/ci/publish-conversion.sh")
+                push_env = push_step.get("env") or {}
+                self.assertEqual(str(push_env.get("PROVIDER")), providers[platform])
+                self.assertIn("TOKEN", push_env)
+                self.assertIn("github.server_url", str(push_env.get("REMOTE_URL")))
+                self.assertIn("github.repository", str(push_env.get("REMOTE_URL")))
+                helper = (ROOT / ".agent" / "ci" / "publish-conversion.sh").read_text(encoding="utf-8")
+                self.assertIn("open-pr.mjs", helper)
+                self.assertIn('--provider "$PROVIDER"', helper)
+                self.assertIn("--body-file .agent/out/convert-summary.md", helper)
+                self.assertIn("credential.helper", helper)
+                self.assertIn("Refusing to commit changes to agent automation files", helper)
+                self.assertIn('git_safe commit -m "feat(agent): convert slow code to Rust"', helper)
+                self.assertIn("Opening the pull request failed", helper)
+                self.assertIn('push origin --delete "$BRANCH"', helper)
+                syntax = subprocess.run(
+                    ["bash", "-n", str(ROOT / ".agent" / "ci" / "publish-conversion.sh")],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
     def test_github_record_job_commits_only_the_downloaded_tracking_artifact(self):
         workflow = load_workflow(GITHUB_BENCHMARK)
@@ -812,9 +834,11 @@ class PackageCIWorkflowTests(unittest.TestCase):
         for expected in (
             'python3 -m unittest discover -s tests -p "test_*.py" -v',
             "node --test tests/test_comment_pr.mjs tests/test_convert.mjs tests/test_open_pr.mjs",
+            "bash tests/test_publish_conversion.sh",
             "bash tests/test_setup.sh",
             "bash tests/test_run_demo.sh",
             "bash tests/test_verify_demo.sh",
+            "bash tests/test_prepare_demo_repo.sh",
             "bash setup.sh --self-test",
             "bash tests/test_demo_e2e.sh",
             "bash setup.sh --self-check",
@@ -840,6 +864,63 @@ class PackageCIWorkflowTests(unittest.TestCase):
                 node_command,
                 f"package CI must run Node test file: {test_file.name}",
             )
+
+
+class NodeSetupTests(unittest.TestCase):
+    def test_github_jobs_that_run_node_set_up_node_22(self):
+        jobs_by_workflow = (
+            (GITHUB_BENCHMARK, ("benchmark", "convert")),
+            (GITHUB_COMMENT, ("comment",)),
+            (PACKAGE_CI, ("package-tests",)),
+        )
+        for path, jobs in jobs_by_workflow:
+            workflow = load_workflow(path)
+            for job_name in jobs:
+                with self.subTest(workflow=path.name, job=job_name):
+                    steps = job_steps(workflow, job_name)
+                    setup_index = find_step_index(
+                        steps,
+                        f"{path.name} {job_name} Node setup step",
+                        lambda step: str(step.get("uses", "")).startswith("actions/setup-node@"),
+                    )
+                    setup_with = steps[setup_index].get("with") or {}
+                    self.assertEqual(
+                        str(setup_with.get("node-version")),
+                        "22",
+                        "jobs that run Node must use Node.js 22",
+                    )
+                    node_indexes = [
+                        index
+                        for index, step in enumerate(steps)
+                        if isinstance(step, dict)
+                        and isinstance(step.get("run"), str)
+                        and "node " in step["run"]
+                    ]
+                    self.assertTrue(node_indexes, f"{path.name} {job_name} must run node")
+                    for node_index in node_indexes:
+                        self.assertLess(
+                            setup_index,
+                            node_index,
+                            "set up Node.js before any step that runs node",
+                        )
+
+
+class ActionPinTests(unittest.TestCase):
+    def test_github_workflow_actions_are_pinned_to_full_commit_shas(self):
+        pattern = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
+        for path in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
+            workflow = load_workflow(path)
+            for job_name, job in (workflow.get("jobs") or {}).items():
+                for step in job.get("steps") or []:
+                    if not isinstance(step, dict) or "uses" not in step:
+                        continue
+                    uses = str(step["uses"]).split("#", 1)[0].strip()
+                    with self.subTest(path=path.name, job=job_name, step=step.get("name")):
+                        self.assertRegex(
+                            uses,
+                            pattern,
+                            f"{path.name} job {job_name} must pin {uses!r} to a full commit SHA",
+                        )
 
 
 class WorkflowShellSyntaxTests(unittest.TestCase):
