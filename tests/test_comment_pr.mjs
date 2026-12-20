@@ -348,6 +348,91 @@ test('--preview honors --mode and --top command-line overrides', async (t) => {
   }
 })
 
+test('--preview reports a clear error for a missing report without calling the API', async (t) => {
+  const result = await runComment(t, {
+    report: null,
+    args: ['--preview', '--mode', 'compact'],
+    env: { TOKEN: '', REPOSITORY: '', PR_NUMBER: '' },
+  })
+  assert.equal(result.code, 1)
+  assert.equal(result.stdout, '')
+  assert.match(result.stderr, /Hotspot report not found:/)
+  assert.ok(!result.stderr.includes('unexpected error'))
+  assert.deepEqual(result.requests, [])
+})
+
+test('--preview reports a clear error for an unreadable report', async (t) => {
+  const result = await runComment(t, {
+    report: null,
+    args: ['--preview', '--mode', 'compact'],
+    env: { REPORT: tmpdir() },
+  })
+  assert.equal(result.code, 1)
+  assert.equal(result.stdout, '')
+  assert.match(result.stderr, /Cannot read hotspot report /)
+  assert.ok(!result.stderr.includes('unexpected error'))
+  assert.deepEqual(result.requests, [])
+})
+
+test('--preview handles empty and malformed reports without crashing', async (t) => {
+  for (const report of ['', '# Slow-code hotspots\n', '# Not a report\nno table here\n']) {
+    const result = await runComment(t, {
+      report,
+      config: { pr_comment_mode: 'compact' },
+      args: ['--preview'],
+      env: { TOKEN: '', REPOSITORY: '', PR_NUMBER: '' },
+    })
+    assert.equal(result.code, 0, result.stderr)
+    assert.deepEqual(result.requests, [])
+    for (const text of [
+      MARKER,
+      '## Slow-code hotspots',
+      '_No slowest-code table was produced for this run._',
+      'Full report: `.agent/state/HOTSPOTS.md`.',
+    ]) {
+      assert.ok(result.stdout.includes(text), `missing ${text}\n${result.stdout}`)
+    }
+    assert.ok(!result.stdout.includes('(compact)'), result.stdout)
+  }
+})
+
+test('--preview falls back to the full report when the compact table is malformed', async (t) => {
+  const malformed = [
+    '# Slow-code hotspots',
+    '',
+    '- Run: `run1` (ok) at 2026-01-01T00:00:00Z',
+    '',
+    '## Slowest functions in this run',
+    '',
+    '| only header |',
+    '| --- |',
+    '',
+    '## Notes',
+    '',
+    '- Warning: keep this note',
+    '',
+  ].join('\n')
+  const result = await runComment(t, {
+    report: malformed,
+    config: { pr_comment_mode: 'compact' },
+    args: ['--preview'],
+    env: { TOKEN: '', REPOSITORY: '', PR_NUMBER: '' },
+  })
+  assert.equal(result.code, 0, result.stderr)
+  assert.deepEqual(result.requests, [])
+  for (const text of [
+    MARKER,
+    '## Slow-code hotspots',
+    '- Run: `run1` (ok) at 2026-01-01T00:00:00Z',
+    '## Slowest functions in this run',
+    '## Notes',
+    '- Warning: keep this note',
+  ]) {
+    assert.ok(result.stdout.includes(text), `missing ${text}\n${result.stdout}`)
+  }
+  assert.ok(!result.stdout.includes('(compact)'), result.stdout)
+})
+
 test('sanitizes untrusted report text in comments', async (t) => {
   const result = await runComment(t, {
     report: buildReport({

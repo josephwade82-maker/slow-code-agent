@@ -377,6 +377,8 @@ class DoctorTargetTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("[warn] objc compiler", output)
         self.assertIn("needed only for .m sources", output)
+        self.assertIn("[warn] objcpp compiler", output)
+        self.assertIn("needed only for .mm sources", output)
         self.assertNotIn("[FAIL]", output)
         self.assertIn("Doctor passed with", output)
 
@@ -400,6 +402,28 @@ class DoctorTargetTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("[FAIL] objc compiler", output)
         self.assertNotIn("needed only for .m sources", output)
+        self.assertIn("Doctor found", output)
+
+    def test_objcpp_target_still_requires_objcpp_compiler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = make_config(
+                targets=[{"name": "objcpp-bench", "sources": ["bench/sample.mm"]}]
+            )
+            root = self.make_repo(tmp, cfg)
+            code, output = self.run_doctor(
+                root,
+                lambda *args, **kwargs: (root / ".agent/build/objcpp-bench/sample", ""),
+                probe=mock.Mock(
+                    side_effect=lambda compiler, lang: (
+                        lang not in ("objc", "objcpp"),
+                        "Objective-C compiler support is missing" if lang in ("objc", "objcpp") else "",
+                    )
+                ),
+            )
+
+        self.assertEqual(code, 1)
+        self.assertIn("[FAIL] objcpp compiler", output)
+        self.assertNotIn("needed only for .mm sources", output)
         self.assertIn("Doctor found", output)
 
 
