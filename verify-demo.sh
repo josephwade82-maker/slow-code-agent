@@ -151,7 +151,7 @@ if [ ! -f "$REPORT" ]; then
   echo "verify-demo.sh: report file was not created: $REPORT" >&2
   exit 1
 fi
-for fn in slow_c slow_cpp slow_objc; do
+for fn in slow_c slow_cpp slow_objc slow_objcpp; do
   if ! grep -Fq "$fn" "$REPORT"; then
     echo "verify-demo.sh: report does not contain expected function: $fn" >&2
     exit 1
@@ -295,7 +295,10 @@ echo "Baseline restored: source, config and tracking state match the initial run
 
 step "7/7 Run tests"
 (cd "$REPO" && sh tests/run_tests.sh)
-(cd "$PACKAGE_DIR" && bash pre-use-check.sh)
+if ! (cd "$PACKAGE_DIR" && bash pre-use-check.sh); then
+  echo "verify-demo.sh: pre-use-check.sh failed." >&2
+  exit 1
+fi
 (cd "$PACKAGE_DIR" && bash tests/test_demo_e2e.sh)
 
 printf '\nAll package checks passed with the demo project.\n'

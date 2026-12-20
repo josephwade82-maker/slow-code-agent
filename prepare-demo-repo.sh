@@ -103,8 +103,10 @@ GitHub:
 Forgejo:
   git remote add origin https://<your-forgejo-host>/<owner>/<repo>.git
   git push -u origin main
-  1. In Forgejo, open the repository Settings > Actions > Secrets and add
-     CODEBUFF_API_KEY with your Freebuff/Codebuff API key.
+  1. In Forgejo, open the repository Settings > Actions > Secrets, click Add Secret,
+     use the exact name CODEBUFF_API_KEY with your Freebuff/Codebuff API key, and save.
+     To rerun after adding the secret, open Actions > Slow-code benchmark agent,
+     choose the run or click Run workflow again, and rerun it.
   2. Allow the workflow token to push branches and open pull requests.
   3. Wait for the "Slow-code benchmark agent" workflow on main to finish and commit
      the tracking data.

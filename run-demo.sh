@@ -126,13 +126,13 @@ if [ ! -f "$REPORT" ]; then
   echo "run-demo.sh: report file was not created: $REPORT" >&2
   exit 1
 fi
-for fn in slow_c slow_cpp slow_objc; do
+for fn in slow_c slow_cpp slow_objc slow_objcpp; do
   if ! grep -Fq "$fn" "$REPORT"; then
     echo "run-demo.sh: report does not contain expected function: $fn" >&2
     exit 1
   fi
 done
-echo "Report contains slow_c, slow_cpp and slow_objc."
+echo "Report contains slow_c, slow_cpp, slow_objc and slow_objcpp."
 (cd "$REPO" && "$PYTHON" .agent/scripts/bench.py list --repo-root .)
 
 step "7/7 Run regression gate"
@@ -156,12 +156,26 @@ echo "Regression gate passed in tracking-only mode."
 
 if [ "$PREVIEW_COMMENT" -eq 1 ]; then
   step "Preview compact PR comment"
-  MISSING_REPORT= node "$PACKAGE_DIR/.agent/ci/comment-pr.mjs" \
+  set +e
+  preview_output="$(MISSING_REPORT= node "$PACKAGE_DIR/.agent/ci/comment-pr.mjs" \
     --preview \
     --mode compact \
     --top "$PREVIEW_TOP" \
     --report "$REPORT" \
-    --config "$REPO/.agent/config.json"
+    --config "$REPO/.agent/config.json")"
+  preview_status=$?
+  set -e
+  if [ -n "$preview_output" ]; then
+    printf '%s\n' "$preview_output"
+  fi
+  if [ "$preview_status" -ne 0 ]; then
+    echo "run-demo.sh: compact comment preview failed with code $preview_status." >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$preview_output" | grep -Fq '## Slow-code hotspots (compact)'; then
+    echo "run-demo.sh: compact comment preview has no usable hotspot table: $REPORT" >&2
+    exit 1
+  fi
 fi
 
 printf '\nDemo check passed: setup, tool check, sample tests, tracker, report and gate.\n'

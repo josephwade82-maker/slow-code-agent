@@ -94,8 +94,8 @@ fi
 
 for expected in \
   "Doctor passed." \
-  "demo tests passed: C, C++ and Objective-C" \
-  "Report contains slow_c, slow_cpp and slow_objc." \
+  "demo tests passed: C, C++, Objective-C and Objective-C++" \
+  "Report contains slow_c, slow_cpp, slow_objc and slow_objcpp." \
   "Regression gate passed in tracking-only mode." \
   "Demo check passed: setup, tool check, sample tests, tracker, report and gate."; do
   if ! grep -Fq "$expected" "$LOG"; then
