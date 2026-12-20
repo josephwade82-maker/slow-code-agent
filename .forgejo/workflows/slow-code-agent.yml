@@ -21,6 +21,7 @@ jobs:
   benchmark:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.convert == '' }}
     runs-on: docker
+    timeout-minutes: 30
     container:
       image: node:24-bookworm
     steps:
@@ -32,7 +33,7 @@ jobs:
       - name: Install benchmark tools
         run: |
           apt-get update
-          apt-get install --yes --no-install-recommends python3 gcc g++ gobjc gobjc++ binutils
+          apt-get install --yes --no-install-recommends python3 git gcc g++ gobjc gobjc++ binutils
 
       - name: Check benchmark setup
         shell: bash
@@ -84,6 +85,7 @@ jobs:
         if: always()
         shell: bash
         run: |
+          unset FORGEJO_TOKEN GITHUB_TOKEN
           for summary in "${FORGEJO_STEP_SUMMARY:-}" "${GITHUB_STEP_SUMMARY:-}"; do
             if [ -n "$summary" ]; then
               if [ -f .agent/benchmark-report.fresh ] && [ -f .agent/state/HOTSPOTS.md ]; then
@@ -104,7 +106,9 @@ jobs:
 
       - name: Check regression gate
         shell: bash
-        run: python3 .agent/scripts/bench.py gate --repo-root . --config .agent/config.json --state .agent/state/hotspots.json
+        run: |
+          unset FORGEJO_TOKEN GITHUB_TOKEN
+          python3 .agent/scripts/bench.py gate --repo-root . --config .agent/config.json --state .agent/state/hotspots.json
 
       - name: Note Forgejo PR comment limitation
         if: ${{ always() && github.event_name == 'pull_request' }}
@@ -144,6 +148,7 @@ jobs:
   convert:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.convert != '' }}
     runs-on: docker
+    timeout-minutes: 90
     container:
       image: node:24-bookworm
     steps:
@@ -156,7 +161,7 @@ jobs:
       - name: Install tools
         run: |
           apt-get update
-          apt-get install --yes --no-install-recommends python3 gcc g++ gobjc gobjc++ binutils curl ca-certificates
+          apt-get install --yes --no-install-recommends python3 git gcc g++ gobjc gobjc++ binutils curl ca-certificates
 
       - name: Install Rust
         shell: bash
@@ -168,6 +173,9 @@ jobs:
               echo "$HOME/.cargo/bin" >> "$FORGEJO_PATH"
             fi
           fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustc --version
+          cargo --version
 
       - name: Install agent dependencies
         shell: bash
@@ -190,38 +198,6 @@ jobs:
           TOKEN: ${{ github.token }}
           CONVERT_REQUEST: ${{ inputs.convert }}
           BASE: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          BRANCH="agent/rust-convert-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT:-1}-$(date -u +%Y%m%d%H%M%S)"
-          TITLE="Convert slow code to Rust: $(printf '%s' "$CONVERT_REQUEST" | tr '\n' ' ' | cut -c1-90)"
-          git config user.name "slow-code-agent[bot]"
-          git config user.email "slow-code-agent[bot]@users.noreply.local"
-          git checkout -b "$BRANCH"
-          git add -A
-          # Defense in depth: only product files and allowed agent config/state are committed.
-          forbidden="$(git diff --cached --name-only | grep -E '^(\.github/|\.forgejo/|\.agent/(agents|ci|scripts|setup\.sh|README\.md|\.gitignore)(/|$))' || true)"
-          if [ -n "$forbidden" ]; then
-            echo "Refusing to commit changes to agent automation files:" >&2
-            printf '%s\n' "$forbidden" >&2
-            exit 1
-          fi
-          if git diff --cached --quiet; then
-            echo "No changes to commit."
-            exit 1
-          fi
-          git commit -m "feat(agent): convert slow code to Rust"
-          git -c credential.helper= \
-            -c credential.helper='!f() { echo username=x-access-token; echo "password=${TOKEN}"; }; f' \
-            push -u origin "$BRANCH"
-          if ! node .agent/ci/open-pr.mjs \
-            --provider forgejo \
-            --base "$BASE" \
-            --head "$BRANCH" \
-            --title "$TITLE" \
-            --body-file .agent/out/convert-summary.md; then
-            echo "Opening the pull request failed. Deleting the pushed branch $BRANCH." >&2
-            git -c credential.helper= \
-              -c credential.helper='!f() { echo username=x-access-token; echo "password=${TOKEN}"; }; f' \
-              push origin --delete "$BRANCH" || true
-            exit 1
-          fi
+          PROVIDER: forgejo
+          REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        run: bash .agent/ci/publish-conversion.sh

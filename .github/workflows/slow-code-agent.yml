@@ -29,14 +29,19 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
 
       - name: Install benchmark tools
         run: |
@@ -99,7 +104,7 @@ jobs:
 
       - name: Upload benchmark report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: slow-code-benchmark
           if-no-files-found: ignore
@@ -116,10 +121,10 @@ jobs:
       contents: write
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Download benchmark report
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: slow-code-benchmark
           path: slow-code-artifact
@@ -158,18 +163,18 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -204,38 +209,6 @@ jobs:
           TOKEN: ${{ github.token }}
           CONVERT_REQUEST: ${{ inputs.convert }}
           BASE: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          BRANCH="agent/rust-convert-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT:-1}-$(date -u +%Y%m%d%H%M%S)"
-          TITLE="Convert slow code to Rust: $(printf '%s' "$CONVERT_REQUEST" | tr '\n' ' ' | cut -c1-90)"
-          git config user.name "slow-code-agent[bot]"
-          git config user.email "slow-code-agent[bot]@users.noreply.github.com"
-          git checkout -b "$BRANCH"
-          git add -A
-          # Defense in depth: only product files and allowed agent config/state are committed.
-          forbidden="$(git diff --cached --name-only | grep -E '^(\.github/|\.forgejo/|\.agent/(agents|ci|scripts|setup\.sh|README\.md|\.gitignore)(/|$))' || true)"
-          if [ -n "$forbidden" ]; then
-            echo "Refusing to commit changes to agent automation files:" >&2
-            printf '%s\n' "$forbidden" >&2
-            exit 1
-          fi
-          if git diff --cached --quiet; then
-            echo "No changes to commit."
-            exit 1
-          fi
-          git commit -m "feat(agent): convert slow code to Rust"
-          git -c credential.helper= \
-            -c credential.helper='!f() { echo username=x-access-token; echo "password=${TOKEN}"; }; f' \
-            push -u origin "$BRANCH"
-          if ! node .agent/ci/open-pr.mjs \
-            --provider github \
-            --base "$BASE" \
-            --head "$BRANCH" \
-            --title "$TITLE" \
-            --body-file .agent/out/convert-summary.md; then
-            echo "Opening the pull request failed. Deleting the pushed branch $BRANCH." >&2
-            git -c credential.helper= \
-              -c credential.helper='!f() { echo username=x-access-token; echo "password=${TOKEN}"; }; f' \
-              push origin --delete "$BRANCH" || true
-            exit 1
-          fi
+          PROVIDER: github
+          REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        run: bash .agent/ci/publish-conversion.sh
