@@ -7,10 +7,11 @@ This small project contains one benchmark sample in each supported language:
 | `bench/bench_c.c` | `slow_c` | C |
 | `bench/bench_cpp.cpp` | `slow_cpp` | C++ |
 | `bench/bench_objc.m` | `slow_objc` | Objective-C |
+| `bench/bench_objcpp.mm` | `slow_objcpp` | Objective-C++ |
 
-Each sample runs a deterministic loop for about 0.5-1 second, returns a checksum, and has a small test under `tests/`. Each test checks known results for `0`, `1`, `16`, `64` and `1000`. The Objective-C sample uses only the C subset so it builds with GNU Objective-C on Linux without Foundation or Apple frameworks. The `.m` extension still checks the Objective-C compiler path in `setup.sh` and `bench.py`.
+Each sample runs a deterministic loop for about 0.5-1 second, returns a checksum, and has a small test under `tests/`. Each test checks known results for `0`, `1`, `16`, `64` and `1000`. The Objective-C sample uses only the C subset and the Objective-C++ sample uses only the C++ subset, so both build with GNU Objective-C on Linux without Foundation or Apple frameworks. The `.m` and `.mm` extensions check the Objective-C and Objective-C++ compiler paths in `setup.sh` and `bench.py`.
 
-The samples are standalone programs with `main()` under `bench/`, so the default automatic target discovery finds all three without extra configuration.
+The samples are standalone programs with `main()` under `bench/`, so the default automatic target discovery finds all four without extra configuration.
 
 ## Requirements
 
@@ -23,7 +24,9 @@ sudo apt-get install --yes --no-install-recommends python3 gcc g++ gobjc gobjc++
 
 `setup.sh` also checks Node.js 22 or newer (with `npm`) and the Rust toolchain (`rustc` and `cargo`). It exits with code 1 if these are missing, even when you only run the demo benchmarks. Install Node.js from <https://nodejs.org> and Rust from <https://rustup.rs> before you run `./run-demo.sh`, `./verify-demo.sh`, `./prepare-demo-repo.sh` or `./setup.sh`.
 
-The Objective-C test needs `gobjc`. If it is missing, `setup.sh --check` warns, and the demo's Objective-C test fails. `tests/run_tests.sh` checks for a working Objective-C compiler before it runs any tests and prints a `gobjc` install hint if the compiler is missing or broken.
+The package checks workflow in `.github/workflows/package-tests.yml` runs on pull requests, pushes to `main` and manual dispatch. It needs no repository secrets or API key. It sets up Python 3.12 and Node.js 22, installs the compiler packages, and installs Rust with `rustup --profile minimal` when `cargo` is missing. Locally, you must install Node.js and Rust yourself.
+
+The Objective-C test needs `gobjc`, and the Objective-C++ test needs `gobjc++`. If either is missing, `setup.sh --check` warns, and the demo's Objective-C or Objective-C++ test fails. `tests/run_tests.sh` checks for working Objective-C and Objective-C++ compilers before it runs any tests and prints a `gobjc` or `gobjc++` install hint if a compiler is missing or broken.
 
 ## Local check without a remote repository
 
@@ -33,7 +36,7 @@ For the quick pre-use check before using the package on a real repository, run t
 ./pre-use-check.sh
 ```
 
-This runs the setup self-test, benchmark tests, comment tests, conversion tests, open pull request tests, setup script tests, run-demo script tests, verify-demo script tests and workflow checks without changing a real repository. See `.agent/README.md` for details.
+This runs the setup self-test, benchmark tests, comment tests, conversion tests, open pull request tests, publish conversion tests, setup script tests, run-demo script tests, verify-demo script tests, prepare-demo-repo script tests and workflow checks without changing a real repository. See `.agent/README.md` for details.
 
 For a short one-command demo check, run this from the package folder:
 
@@ -41,7 +44,7 @@ For a short one-command demo check, run this from the package folder:
 ./run-demo.sh
 ```
 
-This copies the demo into a temporary repository and runs setup, tool check, sample tests, tracker, report check and the gate. It removes the temporary repository when it exits. Add `--preview-comment` to also print the compact pull request comment for the fresh demo report; add `--top N` to change the compact row limit (default 10). This preview needs no token, network access or mock server.
+This copies the demo into a temporary repository and runs setup, tool check, sample tests, tracker, report check and the gate. It removes the temporary repository when it exits. Add `--preview-comment` to also print the compact pull request comment for the fresh demo report; add `--top N` to change the compact row limit (default 10). This preview needs no token, network access or mock server. It fails with a clear error if the report is missing, has no usable compact table, or the comment helper exits with an error.
 
 For an automated local end-to-end test, run this from the package folder:
 
@@ -97,7 +100,7 @@ python3 .agent/scripts/bench.py list --repo-root .
 python3 .agent/scripts/bench.py gate --repo-root .
 ```
 
-`run` builds, runs and profiles all three benchmarks with gprof. It writes `.agent/state/hotspots.json` and `.agent/state/HOTSPOTS.md`, and prints the report. The report should list the three demo functions in the slowest-order table. `gate` should print that the gate is off in tracking-only mode and exit with code 0.
+`run` builds, runs and profiles all four benchmarks with gprof. It writes `.agent/state/hotspots.json` and `.agent/state/HOTSPOTS.md`, and prints the report. The report should list the four demo functions in the slowest-order table. `gate` should print that the gate is off in tracking-only mode and exit with code 0.
 
 You can also check the default setup re-run behavior. Run `./setup.sh --repo /tmp/slow-code-demo` again from the package folder. It should keep the existing `.agent/config.json` and state files and report the managed files as already up to date.
 
@@ -114,9 +117,10 @@ The runner needs Node.js 22 or newer, Python 3, git, the C/C++/Objective-C compi
 ```bash
 cd /tmp/slow-code-demo
 python3 .agent/scripts/bench.py run --repo-root .
-git add .agent/state/hotspots.json .agent/state/HOTSPOTS.md
+git add -A
 git commit -m "Record baseline hotspots"
 git checkout -b test-rust-conversion
+git status --short
 ```
 
    The runner treats uncommitted product changes as its own changes. Keep the working tree clean before you start.
@@ -135,7 +139,7 @@ node .agent/ci/convert.mjs --request slow_c --repo-root .
 unset CODEBUFF_API_KEY
 ```
 
-   `FREEBUFF_API_KEY` is also accepted in place of `CODEBUFF_API_KEY`. Keep the key out of tracked files, `.env` files, command logs and commits. In CI, store it only as the repository secret `CODEBUFF_API_KEY`. The benchmark jobs do not use this key; only conversion jobs do. Use `--request top` to select the top open hotspot, or use another selector or request from the conversion job section of `.agent/README.md`.
+   `FREEBUFF_API_KEY` is also accepted in place of `CODEBUFF_API_KEY` in your shell. Keep the key out of tracked files, `.env` files, command logs and commits. In CI, store it only as the repository secret `CODEBUFF_API_KEY`; CI reads only that secret. The benchmark jobs do not use this key; only conversion jobs do. Use `--request top` to select the top open hotspot, or use another selector or request from the conversion job section of `.agent/README.md`.
 
    `convert.mjs` reads `.agent/state/hotspots.json`, runs the Freebuff agent, restores and validates the registry, runs a fresh benchmark, reruns the test commands reported by the agent, and marks only verified hotspots as `converted`. It fails without marking the hotspot if the API key is missing, the agent adds a commit, the agent edits protected agent or workflow files, a target fails, a test fails, or the tests change repository files.
 
@@ -164,13 +168,32 @@ cd /tmp
 rm -rf /tmp/slow-code-demo
 ```
 
+### Common local failures and fixes
+
+- **Missing API key:** The log shows `convert.mjs: Missing API key`. Export `CODEBUFF_API_KEY` or `FREEBUFF_API_KEY` in your shell, or use `--dry-run` to test a selector without a key.
+- **Missing SDK dependencies:** The log shows `Cannot load @codebuff/sdk`. From the repository root, run `npm ci --prefix .agent/ci --omit=dev --no-audit --no-fund` and run the conversion again.
+- **Missing registry or no open hotspots:** The log shows `No hotspot registry was found at .agent/state/hotspots.json`, `The latest benchmark run has no hotspots` or `All hotspots in the latest benchmark run are already converted or ignored`. Run `python3 .agent/scripts/bench.py run --repo-root .`, commit the state files, and rerun. Reopen a closed hotspot with `python3 .agent/scripts/bench.py mark --id <hotspot-id> --status open`, commit the changed state files, or start from a fresh disposable repository.
+- **Unclear or closed selector:** The log shows `Could not resolve conversion request` or `Selected hotspot(s) are not open`. Run `python3 .agent/scripts/bench.py list --repo-root .`, choose an open hotspot, and test the request with `--dry-run` before you call the API. If the hotspot is closed, reopen it with `python3 .agent/scripts/bench.py mark --id <hotspot-id> --status open`, commit the changed state files, and rerun.
+- **Dirty working tree or agent edits:** The runner treats uncommitted product changes as its own changes. Keep `git status --short` clean before you start. If the log shows `The agent created or changed git commits` or `The agent changed agent or workflow files that must stay untouched`, reset the disposable repository to its baseline commit and rerun:
+
+  ```bash
+  git reset --hard <baseline-commit>
+  git clean -fd
+  ```
+
+- **Failed verification benchmark:** The log shows `The benchmark failed after the agent finished` or `Every benchmark target must build and run`. Run `python3 .agent/scripts/bench.py doctor --repo-root . --config .agent/config.json` to find compiler, `gprof`, config or target errors. Confirm `rustc --version` and `cargo --version` work and `./.agent/setup.sh --check` passes. Fix the product or build changes, or reset to the baseline and rerun.
+- **Failed test command or test side effects:** The log shows `Test command failed (exit <code>)` or `Test commands changed repository files after the verification benchmark`. Run `sh tests/run_tests.sh` locally, read `.agent/out/agent-output.md` and `.agent/out/agent-events.jsonl`, and fix the conversion or the test. Tests must not create commits or change repository files. Reset to the baseline and rerun.
+- **Missing converted report:** The log shows `The agent did not write .agent/out/converted.json` or `The agent finished but did not add or change any Rust source`. Read the agent output and events files. Fix the request or the conversion, reset to the baseline and rerun.
+
 ## End-to-end conversion request
 
 A real conversion needs a remote repository, a Freebuff/Codebuff API key and the workflow setup from `.agent/README.md`. For step-by-step checklists for each platform, see [GitHub and Forgejo live conversion checklists](../.agent/README.md#live-conversion-checklists).
 
+The installed benchmark workflow runs on pull requests, pushes to `main` and manual dispatch. A manual dispatch with an empty `convert` field runs the benchmark only. A manual dispatch with a non-empty `convert` field runs the conversion job. The benchmark jobs need no secret. The conversion job reads the `CODEBUFF_API_KEY` repository secret and installs Rust itself when `cargo` is missing.
+
 1. Create a test repository on GitHub or Forgejo. Do not use a production repository.
 2. Push the committed demo repository from the local steps above to the remote `main` branch.
-3. Add the `CODEBUFF_API_KEY` repository secret and enable pull request creation as described in `.agent/README.md`.
+3. Add the `CODEBUFF_API_KEY` repository secret and enable pull request creation as described in `.agent/README.md`. On Forgejo, open **Settings > Actions > Secrets**, click **Add Secret**, use the exact name `CODEBUFF_API_KEY` with your Freebuff/Codebuff API key, and save. Then open **Actions > Slow-code benchmark agent**, choose the run or click **Run workflow** again, and rerun it.
 4. Wait for the benchmark workflow on `main` to finish and commit the tracking state. Pull those commits locally if you want to inspect them. You can also open the workflow run and download the `slow-code-benchmark` artifact to inspect `hotspots.json` and `HOTSPOTS.md`. On both GitHub and Forgejo, look for the **Artifacts** section on the run details page.
 5. Open the **Actions** tab, select **Slow-code benchmark agent**, choose **Run workflow**, and set `convert` to `top`.
 6. Watch the `convert` job. It should run the agent, rerun the benchmark, run the test command reported by the agent (the demo test command is `sh tests/run_tests.sh`), mark the hotspot as converted, push a branch and open a pull request.
@@ -251,8 +274,8 @@ Read the **Tests run** section, then run the commands on the pull request branch
 - Confirm that the test build links the Rust code. Inspect `tests/run_tests.sh` and the changed test source. The build must compile and link the Rust static library, for example with `-L... -l...` or the archive path. The test must call the Rust function and must not include or compile the old C/C++/Objective-C definition.
 - Run the existing suite: `sh tests/run_tests.sh`. Confirm that the output shows the Rust-linked test passing. If the test still links the old C code, or links both old and new definitions, reject the pull request.
 - Confirm that the tests call the new Rust code and check its output. A test that only runs the benchmark is not enough.
-- Confirm that the tests compare results against known reference outputs or against the old C code. For `slow_c`, `slow_cpp` and `slow_objc`, test edge cases such as `0`, `1`, a small value (for example `16`) and a large value (for example `1000`). The returned checksum must match the old result.
-- The demo tests already cover `0`, `1`, `16`, `64` and `1000` for the C, C++ and Objective-C samples. After conversion, these same checks must run against the Rust code.
+- Confirm that the tests compare results against known reference outputs or against the old C code. For `slow_c`, `slow_cpp`, `slow_objc` and `slow_objcpp`, test edge cases such as `0`, `1`, a small value (for example `16`) and a large value (for example `1000`). The returned checksum must match the old result.
+- The demo tests already cover `0`, `1`, `16`, `64` and `1000` for the C, C++, Objective-C and Objective-C++ samples. After conversion, these same checks must run against the Rust code.
 - Confirm that the tests do not weaken assertions, skip tests or change expected outputs to match the Rust result.
 - Confirm that the benchmark command still runs: `python3 .agent/scripts/bench.py run --repo-root .`.
 - If the regression gate is on, run `python3 .agent/scripts/bench.py gate --repo-root .`.
