@@ -45,7 +45,7 @@ int main(void) {
 C
 cat > "$PKG/demo/tests/run_tests.sh" <<'SH'
 #!/bin/sh
-echo "demo tests passed: C, C++ and Objective-C"
+echo "demo tests passed: C, C++, Objective-C and Objective-C++"
 SH
 
 cat > "$PKG/tests/test_demo_e2e.sh" <<'SH'
@@ -114,7 +114,7 @@ def write_state(state):
 
 
 def write_report(failed):
-    text = "# Slow-code hotspots\n\nslow_c\nslow_cpp\nslow_objc\n\n## Regression gate\n\n"
+    text = "# Slow-code hotspots\n\nslow_c\nslow_cpp\nslow_objc\nslow_objcpp\n\n## Regression gate\n\n"
     text += "**FAILED**\n" if failed else "**PASSED**\n"
     if failed:
         text += "\nslow_c regressed.\n"
@@ -126,7 +126,7 @@ if cmd == "doctor":
     sys.exit(0)
 
 if cmd == "list":
-    print("slow_c slow_cpp slow_objc")
+    print("slow_c slow_cpp slow_objc slow_objcpp")
     sys.exit(0)
 
 if cmd == "run":
@@ -190,6 +190,13 @@ if cmd == "gate":
         write_state(state)
         print("bench.py gate: passed. No tracked hotspot regressed.")
         sys.exit(0)
+    if mode == "fail-without-state" and regressions:
+        last["regression_gate"] = {"enabled": True, "failed": False, "regressions": []}
+        last["regressions"] = []
+        state["last_run"] = last
+        write_state(state)
+        print("bench.py gate: FAILED. slow_c regressed.", file=sys.stderr)
+        sys.exit(1)
     regressed = bool(regressions)
     gate = {"enabled": True, "failed": regressed, "regressions": regressions if regressed else []}
     last["regression_gate"] = gate
@@ -262,7 +269,7 @@ for expected in \
   "Regression gate passed in enabled mode on the clean baseline." \
   "Regression gate failed as expected and the report shows slow_c." \
   "Baseline restored:" \
-  "demo tests passed: C, C++ and Objective-C" \
+  "demo tests passed: C, C++, Objective-C and Objective-C++" \
   "Pre-use check passed." \
   "demo e2e stub passed" \
   "All package checks passed with the demo project."; do
@@ -305,6 +312,24 @@ output_repo="$(kept_repo)"
 check_baseline_restored "$output_repo"
 echo "  [ok]   gate failure output check fails and restores the baseline"
 
+# Gate failure state check: a gate that exits 1 without marking the registry fails the check.
+run_verify gate-state VERIFY_TEST_BENCH_MODE=fail-without-state
+if [ "$LAST_STATUS" -eq 0 ]; then
+  fail "gate failure without the failed state should fail verify-demo.sh"
+fi
+if ! grep -Fq "regression gate is not marked as failed in the registry" "$OUT"; then
+  fail "gate failure state check did not report the missing failed state"
+fi
+if grep -Fq "All package checks passed" "$OUT"; then
+  fail "gate failure state check printed the final pass line"
+fi
+state_repo="$(kept_repo)"
+check_baseline_restored "$state_repo"
+if [ -z "$(find "$LAST_TMP" -mindepth 1 -print -quit)" ]; then
+  fail "gate failure state check removed the temporary folder instead of keeping it"
+fi
+echo "  [ok]   gate failure state check fails, keeps the temporary repository and restores the baseline"
+
 # Cleanup on failure: a later package test failure keeps the repository and restores the baseline.
 run_verify package-fail VERIFY_TEST_PACKAGE_TEST_FAIL=1
 if [ "$LAST_STATUS" -eq 0 ]; then
@@ -323,4 +348,17 @@ if [ -z "$(find "$LAST_TMP" -mindepth 1 -print -quit)" ]; then
 fi
 echo "  [ok]   failure keeps the temporary repository and restores the baseline"
 
-printf '\nverify-demo.sh tests passed: 4 cases.\n'
+# Pre-use-check failure: verify-demo.sh exits with a clear error.
+run_verify pre-use-fail VERIFY_TEST_PACKAGE_TEST_FAIL=1
+if [ "$LAST_STATUS" -eq 0 ]; then
+  fail "pre-use-check failure should fail verify-demo.sh"
+fi
+if ! grep -Fq "verify-demo.sh: pre-use-check.sh failed." "$OUT"; then
+  fail "pre-use-check failure did not print a clear error"
+fi
+if grep -Fq "All package checks passed" "$OUT"; then
+  fail "pre-use-check failure printed the final pass line"
+fi
+echo "  [ok]   pre-use-check failure exits with a clear error"
+
+printf '\nverify-demo.sh tests passed: 6 cases.\n'

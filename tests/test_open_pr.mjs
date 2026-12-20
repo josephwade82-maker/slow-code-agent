@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,7 +12,16 @@ const SCRIPT = path.join(ROOT, '.agent', 'ci', 'open-pr.mjs')
 
 async function runOpenPr(
   t,
-  { args = [], env = {}, status = 201, reply = { html_url: 'https://example.test/pr/1' }, bodyFile = null } = {},
+  {
+    args = [],
+    env = {},
+    status = 201,
+    reply = { html_url: 'https://example.test/pr/1' },
+    bodyFile = null,
+    unreadableBodyFile = false,
+    serverUrl = false,
+    serverUrlEnv = 'GITHUB_SERVER_URL',
+  } = {},
 ) {
   const work = mkdtempSync(path.join(tmpdir(), 'open-pr-test-'))
   t.after(() => rmSync(work, { recursive: true, force: true }))
@@ -21,6 +30,11 @@ async function runOpenPr(
   if (bodyFile !== null) {
     const bodyPath = path.join(work, 'summary.md')
     writeFileSync(bodyPath, bodyFile, 'utf8')
+    finalArgs.push('--body-file', bodyPath)
+  }
+  if (unreadableBodyFile) {
+    const bodyPath = path.join(work, 'summary-dir')
+    mkdirSync(bodyPath)
     finalArgs.push('--body-file', bodyPath)
   }
 
@@ -61,8 +75,10 @@ async function runOpenPr(
       REPOSITORY: 'owner/repo',
       GITHUB_REPOSITORY: '',
       FORGEJO_REPOSITORY: '',
-      GITHUB_API_URL: apiBase,
-      FORGEJO_API_URL: apiBase,
+      GITHUB_API_URL: serverUrl ? '' : apiBase,
+      FORGEJO_API_URL: serverUrl ? '' : apiBase,
+      GITHUB_SERVER_URL: serverUrl && serverUrlEnv === 'GITHUB_SERVER_URL' ? apiBase : '',
+      FORGEJO_SERVER_URL: serverUrl && serverUrlEnv === 'FORGEJO_SERVER_URL' ? apiBase : '',
       GITHUB_STEP_SUMMARY: '',
       ...env,
     },
@@ -179,4 +195,155 @@ test('fails before calling the API when arguments or the token are missing', asy
   assert.equal(missingToken.code, 1)
   assert.match(missingToken.stderr, /Missing API token/)
   assert.deepEqual(missingToken.requests, [])
+})
+
+test('rejects invalid input before calling the API', async (t) => {
+  const badProvider = await runOpenPr(t, {
+    args: ['--provider', 'gitlab', '--base', 'main', '--head', 'agent/rust-convert-1'],
+  })
+  assert.equal(badProvider.code, 1)
+  assert.match(badProvider.stderr, /--provider must be github or forgejo/)
+  assert.deepEqual(badProvider.requests, [])
+
+  const sameBranch = await runOpenPr(t, {
+    args: ['--provider', 'github', '--base', 'main', '--head', 'main'],
+  })
+  assert.equal(sameBranch.code, 1)
+  assert.match(sameBranch.stderr, /base and head branches must differ/)
+  assert.deepEqual(sameBranch.requests, [])
+
+  const missingRepository = await runOpenPr(t, {
+    args: ['--provider', 'github', '--base', 'main', '--head', 'agent/rust-convert-1'],
+    env: { REPOSITORY: '', GITHUB_REPOSITORY: '', FORGEJO_REPOSITORY: '' },
+  })
+  assert.equal(missingRepository.code, 1)
+  assert.match(missingRepository.stderr, /Missing or invalid REPOSITORY/)
+  assert.deepEqual(missingRepository.requests, [])
+})
+
+test('uses the provider token and repository fallbacks', async (t) => {
+  const github = await runOpenPr(t, {
+    args: ['--provider', 'github', '--base', 'main', '--head', 'agent/rust-convert-1'],
+    env: {
+      TOKEN: '',
+      GITHUB_TOKEN: 'github-fallback-token',
+      FORGEJO_TOKEN: '',
+      REPOSITORY: '',
+      GITHUB_REPOSITORY: 'fallback-owner/fallback-repo',
+      FORGEJO_REPOSITORY: '',
+    },
+  })
+  assert.equal(github.code, 0, github.stderr)
+  assert.equal(github.requests[0].authorization, 'Bearer github-fallback-token')
+  assert.equal(github.requests[0].url, '/repos/fallback-owner/fallback-repo/pulls')
+
+  const forgejo = await runOpenPr(t, {
+    args: ['--provider', 'forgejo', '--base', 'main', '--head', 'agent/rust-convert-1'],
+    env: {
+      TOKEN: '',
+      GITHUB_TOKEN: '',
+      FORGEJO_TOKEN: 'forgejo-fallback-token',
+      REPOSITORY: '',
+      GITHUB_REPOSITORY: '',
+      FORGEJO_REPOSITORY: 'forgejo-owner/forgejo-repo',
+    },
+  })
+  assert.equal(forgejo.code, 0, forgejo.stderr)
+  assert.equal(forgejo.requests[0].authorization, 'token forgejo-fallback-token')
+  assert.equal(forgejo.requests[0].url, '/repos/forgejo-owner/forgejo-repo/pulls')
+})
+
+test('reports a generic API error with status and response detail', async (t) => {
+  const result = await runOpenPr(t, {
+    args: ['--provider', 'github', '--base', 'main', '--head', 'agent/rust-convert-1'],
+    status: 500,
+    reply: { message: 'Server exploded' },
+  })
+  assert.equal(result.code, 1)
+  assert.match(result.stderr, /Pull request creation failed \(HTTP 500\): Server exploded/)
+  assert.doesNotMatch(result.stderr, /Allow GitHub Actions to create and approve pull requests/)
+  assert.equal(result.requests.length, 1)
+})
+
+test('fails on a 422 response that is not an existing pull request', async (t) => {
+  const result = await runOpenPr(t, {
+    args: ['--provider', 'github', '--base', 'main', '--head', 'agent/rust-convert-1'],
+    status: 422,
+    reply: { message: 'Validation Failed', errors: [{ message: 'base is invalid' }] },
+  })
+  assert.equal(result.code, 1)
+  assert.match(result.stderr, /Pull request creation failed \(HTTP 422\): Validation Failed/)
+  assert.doesNotMatch(result.stdout, /already exists/)
+})
+
+test('appends the pull request link to the step summary', async (t) => {
+  const work = mkdtempSync(path.join(tmpdir(), 'open-pr-summary-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const summaryPath = path.join(work, 'summary.md')
+  writeFileSync(summaryPath, '# Existing summary\n', 'utf8')
+  const result = await runOpenPr(t, {
+    args: ['--provider', 'github', '--base', 'main', '--head', 'agent/rust-convert-1'],
+    env: { GITHUB_STEP_SUMMARY: summaryPath },
+  })
+  assert.equal(result.code, 0, result.stderr)
+  const summary = readFileSync(summaryPath, 'utf8')
+  assert.match(summary, /# Existing summary/)
+  assert.match(summary, /Pull request: https:\/\/example\.test\/pr\/1/)
+})
+
+test('truncates an oversized body file', async (t) => {
+  const result = await runOpenPr(t, {
+    args: ['--provider', 'github', '--base', 'main', '--head', 'agent/rust-convert-1'],
+    bodyFile: 'x'.repeat(60050),
+  })
+  assert.equal(result.code, 0, result.stderr)
+  assert.equal(result.requests[0].payload.body.length, 60000 + '\n\n... (truncated)'.length)
+  assert.match(result.requests[0].payload.body, /\n\n\.\.\. \(truncated\)$/)
+})
+
+test('derives the Forgejo API URL from GITHUB_SERVER_URL', async (t) => {
+  const result = await runOpenPr(t, {
+    args: ['--provider', 'forgejo', '--base', 'main', '--head', 'agent/rust-convert-1'],
+    serverUrl: true,
+  })
+  assert.equal(result.code, 0, result.stderr)
+  assert.equal(result.requests.length, 1)
+  assert.equal(result.requests[0].url, '/api/v1/repos/owner/repo/pulls')
+})
+
+test('derives the Forgejo API URL from FORGEJO_SERVER_URL', async (t) => {
+  const result = await runOpenPr(t, {
+    args: ['--provider', 'forgejo', '--base', 'main', '--head', 'agent/rust-convert-1'],
+    serverUrl: true,
+    serverUrlEnv: 'FORGEJO_SERVER_URL',
+  })
+  assert.equal(result.code, 0, result.stderr)
+  assert.equal(result.requests.length, 1)
+  assert.equal(result.requests[0].url, '/api/v1/repos/owner/repo/pulls')
+})
+
+test('reports a clear error for an unreadable body file without calling the API', async (t) => {
+  const result = await runOpenPr(t, {
+    args: ['--provider', 'github', '--base', 'main', '--head', 'agent/rust-convert-1'],
+    unreadableBodyFile: true,
+  })
+  assert.equal(result.code, 1)
+  assert.match(result.stderr, /Cannot read body file /)
+  assert.ok(!result.stderr.includes('unexpected error'))
+  assert.deepEqual(result.requests, [])
+})
+
+test('fails before calling the API when no API URL can be derived', async (t) => {
+  const result = await runOpenPr(t, {
+    args: ['--provider', 'forgejo', '--base', 'main', '--head', 'agent/rust-convert-1'],
+    env: {
+      GITHUB_API_URL: '',
+      FORGEJO_API_URL: '',
+      GITHUB_SERVER_URL: '',
+      FORGEJO_SERVER_URL: '',
+    },
+  })
+  assert.equal(result.code, 1)
+  assert.match(result.stderr, /Cannot determine the API URL for the provider/)
+  assert.deepEqual(result.requests, [])
 })
