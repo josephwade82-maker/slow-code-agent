@@ -8,8 +8,46 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CONVERT_SRC = path.join(ROOT, '.agent', 'ci', 'convert.mjs')
+const BENCH_REAL_SRC = path.join(ROOT, '.agent', 'scripts', 'bench.py')
 const HOTSPOT_ID = 'abc123def456'
 const PYTHON = process.env.PYTHON || 'python3'
+const REAL_BENCH_C = `#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define DEMO_NOINLINE __attribute__((noinline))
+#else
+#define DEMO_NOINLINE
+#endif
+
+DEMO_NOINLINE
+uint64_t slow_c(uint32_t n) {
+    uint64_t acc = 0x9e3779b97f4a7c15ULL;
+    for (uint32_t i = 1; i <= n; ++i) {
+        uint64_t x = (uint64_t)i * 0xbf58476d1ce4e5b9ULL;
+        x ^= x >> 30;
+        x *= 0xbf58476d1ce4e5b9ULL;
+        x ^= x >> 27;
+        x *= 0x94d049bb133111ebULL;
+        x ^= x >> 31;
+        acc += x ^ ((uint64_t)i * 0x100000001b3ULL);
+    }
+    return acc;
+}
+
+int main(void) {
+    printf("%llu\\n", (unsigned long long)slow_c(300000000u));
+    return 0;
+}
+`
+
+function toolWorks(command) {
+  const result = spawnSync(command, ['--version'], { encoding: 'utf8' })
+  return !result.error && result.status === 0
+}
+
+const HAS_REAL_BENCH_TOOLS = toolWorks('gcc') && toolWorks('gprof')
 
 const BENCH_STUB = `#!/usr/bin/env python3
 import json
@@ -140,6 +178,13 @@ export class CodebuffClient {
     if (scenario === 'modify-workflow') {
       write('.github/workflows/slow-code-agent.yml', '# changed by fake agent\\n')
     }
+    if (scenario === 'rename-protected') {
+      const { renameSync } = await import('node:fs')
+      renameSync(
+        path.join(this.cwd, '.agent/ci/publish-conversion.sh'),
+        path.join(this.cwd, 'publish-conversion.sh'),
+      )
+    }
     if (scenario === 'modify-state') {
       write('.agent/state/hotspots.json', '{"tampered": true}\\n')
       write('.agent/state/HOTSPOTS.md', '# tampered report\\n')
@@ -148,8 +193,13 @@ export class CodebuffClient {
       write('.agent/config.json', process.env.CONVERT_TEST_AGENT_CONFIG)
     }
 
-    write('bench/bench_c.c', '/* converted by fake agent */\\n')
-    write('bench/rust/lib.rs', 'pub fn converted() {}\\n')
+    if (scenario === 'real-bench') {
+      write('bench/bench_c.c', process.env.CONVERT_TEST_CONVERTED_C || '')
+      write('rust/slow_c.rs', 'pub fn slow_c(n: u32) -> u64 { n as u64 }\\n')
+    } else {
+      write('bench/bench_c.c', '/* converted by fake agent */\\n')
+      write('bench/rust/lib.rs', 'pub fn converted() {}\\n')
+    }
 
     if (scenario !== 'skip-converted') {
       const raw = process.env.CONVERT_TEST_CONVERTED_JSON
@@ -279,8 +329,10 @@ function makeFixture(
   write(repo, '.agent/.gitignore', 'build/\nout/\nnode_modules/\n')
   if (config !== null) write(repo, '.agent/config.json', JSON.stringify(config, null, 2) + '\n')
   write(repo, '.agent/scripts/bench.py', BENCH_STUB)
+  write(repo, '.agent/scripts/measure-baseline.py', '# fake baseline helper\n')
   mkdirSync(path.join(repo, '.agent/ci'), { recursive: true })
   copyFileSync(CONVERT_SRC, path.join(repo, '.agent/ci/convert.mjs'))
+  write(repo, '.agent/ci/publish-conversion.sh', '#!/bin/sh\\nexit 0\\n')
   if (withSdk) {
     write(
       repo,
@@ -306,6 +358,72 @@ function makeFixture(
     benchPath: path.join(repo, '.agent/scripts/bench.py'),
     statePath: path.join(repo, '.agent/state/hotspots.json'),
     logPath: path.join(work, 'bench-log.jsonl'),
+  }
+}
+
+function makeRealBenchFixture(t) {
+  const work = mkdtempSync(path.join(tmpdir(), 'convert-real-bench-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const repo = path.resolve(work, 'repo')
+  mkdirSync(repo, { recursive: true })
+
+  write(repo, '.agent/.gitignore', 'build/\nout/\nnode_modules/\n')
+  write(
+    repo,
+    '.agent/config.json',
+    JSON.stringify(
+      {
+        schema_version: 1,
+        auto_discover: false,
+        targets: [{ name: 'bench', sources: ['bench/bench_c.c'], runs: 1 }],
+        regression_gate: false,
+      },
+      null,
+      2,
+    ) + '\n',
+  )
+  mkdirSync(path.join(repo, '.agent/scripts'), { recursive: true })
+  copyFileSync(BENCH_REAL_SRC, path.join(repo, '.agent/scripts/bench.py'))
+  write(repo, '.agent/scripts/measure-baseline.py', '# fake baseline helper\n')
+  mkdirSync(path.join(repo, '.agent/ci'), { recursive: true })
+  copyFileSync(CONVERT_SRC, path.join(repo, '.agent/ci/convert.mjs'))
+  write(
+    repo,
+    '.agent/ci/node_modules/@codebuff/sdk/package.json',
+    JSON.stringify({ name: '@codebuff/sdk', version: '0.0.0', type: 'module', main: 'index.js' }) + '\n',
+  )
+  write(repo, '.agent/ci/node_modules/@codebuff/sdk/index.js', SDK_STUB)
+  write(repo, '.agent/agents/cpp-rust-benchmarker.ts', '// fake agent definition\n')
+  write(repo, '.github/workflows/slow-code-agent.yml', 'name: test workflow\n')
+  write(repo, 'bench/bench_c.c', REAL_BENCH_C)
+  write(repo, 'tests/run_tests.sh', TEST_SCRIPT)
+
+  git(repo, ['init', '--quiet', '--initial-branch=main'])
+  git(repo, ['config', 'user.name', 'Convert test'])
+  git(repo, ['config', 'user.email', 'convert-test@example.invalid'])
+  git(repo, ['add', '.'])
+  git(repo, ['commit', '--quiet', '-m', 'baseline files'])
+
+  const baseline = spawnSync(PYTHON, ['.agent/scripts/bench.py', 'run', '--repo-root', '.'], {
+    cwd: repo,
+    encoding: 'utf8',
+    timeout: 60000,
+  })
+  assert.equal(baseline.status, 0, `baseline bench.py failed: ${baseline.stdout}${baseline.stderr}`)
+  git(repo, ['add', '.agent/state'])
+  git(repo, ['commit', '--quiet', '-m', 'baseline benchmark'])
+
+  const statePath = path.join(repo, '.agent/state/hotspots.json')
+  const state = JSON.parse(readFileSync(statePath, 'utf8'))
+  const hotspot = state.hotspots.find((item) => item.function === 'slow_c')
+  assert.ok(hotspot, `real bench.py did not record slow_c: ${baseline.stdout}`)
+
+  return {
+    repo,
+    convertPath: path.join(repo, '.agent/ci/convert.mjs'),
+    statePath,
+    logPath: path.join(work, 'bench-log.jsonl'),
+    hotspotId: hotspot.id,
   }
 }
 
@@ -709,6 +827,22 @@ test('rejects changes to protected workflow files', async (t) => {
   assertNotMarked(result, fixture)
 })
 
+test('rejects a renamed protected agent script', async (t) => {
+  const fixture = makeFixture(t)
+  const result = runConvert(fixture, {
+    env: { CONVERT_TEST_AGENT_SCENARIO: 'rename-protected' },
+  })
+
+  assert.notEqual(result.code, 0, result.stdout)
+  assert.match(result.stderr, /must stay untouched/)
+  assert.match(result.stderr, /\.agent\/ci\/publish-conversion\.sh/)
+  assert.deepEqual(
+    result.log.map((entry) => entry.command),
+    ['select'],
+  )
+  assertNotMarked(result, fixture)
+})
+
 test('restores registry state changed by the agent before validation', async (t) => {
   const fixture = makeFixture(t)
   const result = runConvert(fixture, {
@@ -966,3 +1100,32 @@ test('rejects repository files changed by test commands after the benchmark', as
   assert.match(result.stderr, /No hotspots were marked converted/)
   assertNotMarked(result, fixture)
 })
+
+test(
+  'conversion validates with the real bench.py instead of a stub',
+  { skip: HAS_REAL_BENCH_TOOLS ? false : 'needs gcc and gprof for the real bench.py run' },
+  async (t) => {
+    const fixture = makeRealBenchFixture(t)
+    const result = runConvert(fixture, {
+      env: {
+        CONVERT_TEST_AGENT_SCENARIO: 'real-bench',
+        CONVERT_TEST_CONVERTED_C: REAL_BENCH_C + '\n/* converted by fake agent */\n',
+        CONVERT_TEST_HOTSPOT_ID: fixture.hotspotId,
+      },
+    })
+
+    assert.equal(result.code, 0, result.stdout + result.stderr)
+    assert.match(result.stdout, /validating with a fresh benchmark/)
+    assert.match(result.stdout, new RegExp(`verified and marked converted: ${fixture.hotspotId}`))
+    const hotspot = result.state.hotspots.find((item) => item.id === fixture.hotspotId)
+    assert.equal(hotspot.status, 'converted')
+    assert.ok(existsSync(path.join(fixture.repo, '.agent/build/bench/compile.log')))
+    assert.ok(existsSync(path.join(fixture.repo, '.agent/build/bench/run.log')))
+    const summary = readFileSync(path.join(fixture.repo, '.agent/out/convert-summary.md'), 'utf8')
+    assert.match(summary, /## Benchmark after conversion/)
+    assert.match(summary, /## Slowest functions in this run/)
+    assert.match(summary, /slow_c/)
+    const report = readFileSync(path.join(fixture.repo, '.agent/state/HOTSPOTS.md'), 'utf8')
+    assert.match(report, /slow_c/)
+  },
+)
