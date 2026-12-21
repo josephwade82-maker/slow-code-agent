@@ -669,7 +669,7 @@ ${hotspotLines}
 INSTRUCTIONS FOR THIS RUN
 1. Read .agent/README.md, .agent/config.json and .agent/state/hotspots.json before editing. Follow the repository's own instructions (AGENTS.md, CLAUDE.md, README) when they do not conflict with this task.
 2. Convert only the open hotspot(s) selected for this request. Do not add extra hotspots. If the request is natural language, choose only from the OPEN list above and explain briefly which hotspot(s) you chose and why.
-3. Preserve behaviour, public API and the C ABI. Keep the existing C/C++/Objective-C build and tests working. Use the smallest Rust FFI boundary that is safe. Do not refactor unrelated code.
+3. Preserve behaviour, public API and the C ABI. Keep the existing C/C++/Objective-C/Objective-C++ build and tests working. Use the smallest Rust FFI boundary that is safe. Do not refactor unrelated code.
 4. Verify with focused equivalence tests and the existing test suite. Then run:
    python3 .agent/scripts/bench.py run --repo-root .
    The benchmark must still build and run. Compare the converted hotspot's self time with the baseline. CI reruns the test commands you list and fails if any command fails.

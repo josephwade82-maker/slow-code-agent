@@ -424,8 +424,8 @@ def clean_child_env(extra: dict[str, Any] | None = None) -> dict[str, str]:
 def helpful_compiler_error(compiler: str, output: str) -> str:
     if "cc1obj" in output or "cc1objplus" in output:
         return (
-            f"Objective-C compiler support is missing for '{compiler}'. On Debian/Ubuntu install "
-            "'gobjc gobjc++'; on macOS use the Xcode command line tools."
+            f"Objective-C or Objective-C++ compiler support is missing for '{compiler}'. On Debian/Ubuntu "
+            "install 'gobjc gobjc++'; on macOS use the Xcode command line tools."
         )
     return ""
 
@@ -487,7 +487,7 @@ def compile_target(root: Path, cfg: dict[str, Any], target: dict[str, Any]) -> t
         ext = src.suffix.lower()
         lang = EXT_LANG.get(ext) or target.get("language")
         if lang not in cfg["compilers"]:
-            raise BenchError(f"unsupported source type for {normalize_rel(root, src)}; set target.language or use .c/.cpp/.m")
+            raise BenchError(f"unsupported source type for {normalize_rel(root, src)}; set target.language or use .c/.cpp/.m/.mm")
         languages.append(str(lang))
         compiler = compiler_for(str(lang), cfg, target)
         if not shutil.which(compiler):

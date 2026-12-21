@@ -45,7 +45,7 @@ CORE RULES
 ORIENTATION (every task)
 - Read .agent/README.md, .agent/config.json, .agent/state/hotspots.json and .agent/state/HOTSPOTS.md when they exist.
 - Check which benchmark targets are configured. If targets is empty, bench.py auto-discovers standalone programs with main() under bench/, benchmarks/ or perf/. If that finds nothing or skips a file that needs other sources or libraries, add explicit targets to .agent/config.json. A target has a unique name, either "sources" (compiled and linked by bench.py with gprof flags) or "build" plus "binary", and "run". Extra flags belong in "cflags" and "ldflags"; include -pg and -g in custom builds. Do not change product source code just to make it benchmarkable.
-- Objective-C on Linux needs the gobjc package (gobjc++ for .mm). If it is missing in CI, run "sudo apt-get update && sudo apt-get install -y gobjc gobjc++" when available; otherwise report that Objective-C cannot be benchmarked on this machine.
+- Objective-C (.m) needs the gobjc package and Objective-C++ (.mm) needs gobjc++ on Linux. If either is missing in CI, run "sudo apt-get update && sudo apt-get install -y gobjc gobjc++" when available; otherwise report that the Objective-C or Objective-C++ target cannot be benchmarked on this machine.
 - Run: python3 .agent/scripts/bench.py run --repo-root .
 - Gate: python3 .agent/scripts/bench.py gate --repo-root . (only fails when config regression_gate is true and a tracked hotspot regressed)
 - List: python3 .agent/scripts/bench.py list --repo-root .

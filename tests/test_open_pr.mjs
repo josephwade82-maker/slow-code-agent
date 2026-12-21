@@ -18,6 +18,7 @@ async function runOpenPr(
     status = 201,
     reply = { html_url: 'https://example.test/pr/1' },
     bodyFile = null,
+    missingBodyFile = false,
     unreadableBodyFile = false,
     serverUrl = false,
     serverUrlEnv = 'GITHUB_SERVER_URL',
@@ -31,6 +32,9 @@ async function runOpenPr(
     const bodyPath = path.join(work, 'summary.md')
     writeFileSync(bodyPath, bodyFile, 'utf8')
     finalArgs.push('--body-file', bodyPath)
+  }
+  if (missingBodyFile) {
+    finalArgs.push('--body-file', path.join(work, 'missing-summary.md'))
   }
   if (unreadableBodyFile) {
     const bodyPath = path.join(work, 'summary-dir')
@@ -320,6 +324,17 @@ test('derives the Forgejo API URL from FORGEJO_SERVER_URL', async (t) => {
   assert.equal(result.code, 0, result.stderr)
   assert.equal(result.requests.length, 1)
   assert.equal(result.requests[0].url, '/api/v1/repos/owner/repo/pulls')
+})
+
+test('reports a clear error for a missing body file without calling the API', async (t) => {
+  const result = await runOpenPr(t, {
+    args: ['--provider', 'github', '--base', 'main', '--head', 'agent/rust-convert-1'],
+    missingBodyFile: true,
+  })
+  assert.equal(result.code, 1)
+  assert.match(result.stderr, /Body file not found: /)
+  assert.ok(!result.stderr.includes('unexpected error'))
+  assert.deepEqual(result.requests, [])
 })
 
 test('reports a clear error for an unreadable body file without calling the API', async (t) => {

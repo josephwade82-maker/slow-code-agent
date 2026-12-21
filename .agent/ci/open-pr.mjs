@@ -70,9 +70,11 @@ async function main() {
   apiBase = apiBase.replace(/\/+$/, '')
   if (!apiBase) fail('Cannot determine the API URL for the provider')
 
+  if (args['body-file'] === true) fail('--body-file needs a path')
   const bodyFile = typeof args['body-file'] === 'string' ? args['body-file'] : ''
   let body = `Automated Rust conversion by the slow-code agent.\n\nRequest: ${title}`
-  if (bodyFile && existsSync(bodyFile)) {
+  if (bodyFile) {
+    if (!existsSync(bodyFile)) fail(`Body file not found: ${bodyFile}`)
     try {
       body = readFileSync(bodyFile, 'utf8')
     } catch (error) {
