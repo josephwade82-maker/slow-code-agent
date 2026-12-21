@@ -738,7 +738,7 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
                 )
                 self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
-    def test_forgejo_conversion_job_sets_timeout_and_verifies_rust(self):
+    def test_forgejo_conversion_job_sets_timeout(self):
         workflow = load_workflow(FORGEJO_BENCHMARK)
         convert_job = workflow["jobs"]["convert"]
         self.assertEqual(
@@ -746,10 +746,57 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
             "90",
             "the Forgejo conversion job must keep the 90-minute timeout",
         )
+
+    def test_forgejo_conversion_job_installs_git_explicitly(self):
+        workflow = load_workflow(FORGEJO_BENCHMARK)
+        steps = job_steps(workflow, "convert")
+        install_index, install = find_named_step(steps, "Install tools")
+        command = step_command(install)
+        self.assertIn("apt-get update", command)
+        self.assertIn("apt-get install", command)
+        packages = next(
+            (line for line in command.splitlines() if "apt-get install" in line),
+            "",
+        )
+        for package in (
+            "python3",
+            "git",
+            "gcc",
+            "g++",
+            "gobjc",
+            "gobjc++",
+            "binutils",
+            "curl",
+            "ca-certificates",
+        ):
+            self.assertRegex(
+                packages,
+                rf"(?:^|\s){re.escape(package)}(?:\s|$)",
+                f"the Forgejo conversion job must install {package} explicitly",
+            )
+        checkout_index = find_step_index(
+            steps,
+            "Forgejo conversion checkout step",
+            lambda step: "actions/checkout@" in str(step.get("uses", "")),
+        )
+        rust_index = find_step_index(
+            steps,
+            "Forgejo conversion Rust setup step",
+            lambda step: step.get("name") == "Install Rust",
+        )
+        self.assertLess(checkout_index, install_index, "checkout must run before tool install")
+        self.assertLess(install_index, rust_index, "install tools must run before Rust setup")
+
+    def test_forgejo_conversion_job_verifies_rust_versions(self):
+        workflow = load_workflow(FORGEJO_BENCHMARK)
         steps = job_steps(workflow, "convert")
         rust_index, rust_step = find_named_step(steps, "Install Rust")
         rust_command = step_command(rust_step)
+        self.assertEqual(rust_step.get("shell"), "bash")
         self.assertIn("rustup.rs", rust_command, "the Forgejo conversion job must install Rust when missing")
+        self.assertIn("command -v cargo", rust_command, "Rust setup must check whether cargo is already installed")
+        self.assertIn("--profile minimal", rust_command)
+        self.assertIn('export PATH="$HOME/.cargo/bin:$PATH"', rust_command)
         self.assertIn("rustc --version", rust_command, "Rust setup must print the rustc version")
         self.assertIn("cargo --version", rust_command, "Rust setup must print the cargo version")
         ask_index = find_step_index(
