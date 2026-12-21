@@ -24,7 +24,7 @@ sudo apt-get install --yes --no-install-recommends python3 gcc g++ gobjc gobjc++
 
 `setup.sh` also checks Node.js 22 or newer (with `npm`) and the Rust toolchain (`rustc` and `cargo`). It exits with code 1 if these are missing, even when you only run the demo benchmarks. Install Node.js from <https://nodejs.org> and Rust from <https://rustup.rs> before you run `./run-demo.sh`, `./verify-demo.sh`, `./prepare-demo-repo.sh` or `./setup.sh`.
 
-The package checks workflow in `.github/workflows/package-tests.yml` runs on pull requests, pushes to `main` and manual dispatch. It needs no repository secrets or API key. It sets up Python 3.12 and Node.js 22, installs the compiler packages, and installs Rust with `rustup --profile minimal` when `cargo` is missing. Locally, you must install Node.js and Rust yourself.
+The package checks workflow in `.github/workflows/package-tests.yml` runs on pull requests, pushes to `main` and manual dispatch. It needs no repository secrets or API key and has read-only repository access. The job has a 15-minute timeout. A newer run for the same pull request cancels an older run; runs on `main` are not cancelled. It sets up Python 3.12 and Node.js 22, installs the compiler packages, and installs Rust with `rustup --profile minimal` when `cargo` is missing. Locally, you must install Node.js and Rust yourself.
 
 The Objective-C test needs `gobjc`, and the Objective-C++ test needs `gobjc++`. If either is missing, `setup.sh --check` warns, and the demo's Objective-C or Objective-C++ test fails. `tests/run_tests.sh` checks for working Objective-C and Objective-C++ compilers before it runs any tests and prints a `gobjc` or `gobjc++` install hint if a compiler is missing or broken.
 
@@ -36,7 +36,7 @@ For the quick pre-use check before using the package on a real repository, run t
 ./pre-use-check.sh
 ```
 
-This runs the setup self-test, benchmark tests, comment tests, conversion tests, open pull request tests, publish conversion tests, setup script tests, run-demo script tests, verify-demo script tests, prepare-demo-repo script tests and workflow checks without changing a real repository. See `.agent/README.md` for details.
+This runs the setup self-test, benchmark tests, comment tests, conversion tests, open pull request tests, publish conversion tests, setup script tests, run-demo script tests, verify-demo script tests, prepare-demo-repo script tests, workflow checks and README link checks without changing a real repository. See `.agent/README.md` for details.
 
 For a short one-command demo check, run this from the package folder:
 
@@ -62,7 +62,7 @@ For a full package check, run:
 
 This runs `./verify-demo.sh`, including the setup self-test and package tests. It needs the real tools from the requirements above, but no GitHub or Forgejo account. It validates the shipped demo project and package files end to end in a temporary repository.
 
-You can also run `./verify-demo.sh` directly. It copies the demo into a temporary git repository and runs setup, doctor, tracker, report, both regression gate modes, demo tests, package tests and the setup self-test. The gate check verifies an enabled-gate pass on the clean baseline, raises the `slow_c` workload, checks the failed gate output, the report and exit code 1, then restores the baseline and checks tracking-only mode. It removes the temporary repository on success. Add `--keep` to keep the temporary repository and a copy of the failed gate report for inspection.
+You can also run `./verify-demo.sh` directly. It copies the demo into a temporary git repository and runs setup, doctor, tracker, report, both regression gate modes, demo tests, package tests, the setup self-test and the demo end-to-end test. The gate check verifies an enabled-gate pass on the clean baseline, raises the `slow_c` workload, checks the failed gate output, the report and exit code 1, then restores the baseline and checks tracking-only mode. It removes the temporary repository on success. Failed runs keep it for inspection. Add `--keep` to keep the temporary repository and a copy of the failed gate report after a passing run too.
 
 To prepare a repository for a live GitHub or Forgejo conversion test, run `./prepare-demo-repo.sh` from the package folder. You can pass another new path: `./prepare-demo-repo.sh /tmp/my-demo-repo`. It copies the demo into a new git repository, runs setup, commits the installed agent files, and prints the push, secret, permission and workflow steps for GitHub and Forgejo. It does not push or contact either service.
 
@@ -149,7 +149,9 @@ unset CODEBUFF_API_KEY
    node .agent/ci/convert.mjs --request slow_c --repo-root . --dry-run
    ```
 
-4. Check the result. The runner does not commit, push or open a pull request. On success, it prints the converted hotspot ID and writes `.agent/out/convert-summary.md`, `.agent/out/convert-result.json`, `.agent/out/agent-output.md` and `.agent/out/agent-events.jsonl`. Inspect the changes and run the checks:
+   A dry run stops after it prints the selected hotspot(s). It makes no API call, changes no files and does not create `.agent/out`. Steps 4 and 5 apply only after a real conversion.
+
+4. After a real conversion, check the result. The runner does not commit, push or open a pull request. On success, it prints the converted hotspot ID and writes `.agent/out/convert-summary.md`, `.agent/out/convert-result.json`, `.agent/out/agent-output.md` and `.agent/out/agent-events.jsonl`. Inspect the changes and run the checks:
 
 ```bash
 git status --short
@@ -168,12 +170,23 @@ cd /tmp
 rm -rf /tmp/slow-code-demo
 ```
 
+### Local-only checklist
+
+- [ ] Work in a disposable repository and leave `git status --short` clean before you start.
+- [ ] Run `npm ci --prefix .agent/ci --omit=dev --no-audit --no-fund` once from the repository root.
+- [ ] Check the selector first with `node .agent/ci/convert.mjs --request slow_c --repo-root . --dry-run`. A dry run needs no API key and changes no files.
+- [ ] Keep `CODEBUFF_API_KEY` or `FREEBUFF_API_KEY` only in your shell for a real run. Do not put it in files, logs or commits.
+- [ ] Run `node .agent/ci/convert.mjs --request slow_c --repo-root .` locally. The runner does not commit, push or open a pull request.
+- [ ] Review `git status --short`, `git diff` and `.agent/out/convert-summary.md`, then confirm only the selected hotspot is `converted`.
+- [ ] Run `sh tests/run_tests.sh` and `python3 .agent/scripts/bench.py list --repo-root .`.
+- [ ] On failure, read the error and `.agent/out/agent-events.jsonl`, keep the hotspot open, and reset or recreate the disposable repository before you retry.
+
 ### Common local failures and fixes
 
 - **Missing API key:** The log shows `convert.mjs: Missing API key`. Export `CODEBUFF_API_KEY` or `FREEBUFF_API_KEY` in your shell, or use `--dry-run` to test a selector without a key.
 - **Missing SDK dependencies:** The log shows `Cannot load @codebuff/sdk`. From the repository root, run `npm ci --prefix .agent/ci --omit=dev --no-audit --no-fund` and run the conversion again.
-- **Missing registry or no open hotspots:** The log shows `No hotspot registry was found at .agent/state/hotspots.json`, `The latest benchmark run has no hotspots` or `All hotspots in the latest benchmark run are already converted or ignored`. Run `python3 .agent/scripts/bench.py run --repo-root .`, commit the state files, and rerun. Reopen a closed hotspot with `python3 .agent/scripts/bench.py mark --id <hotspot-id> --status open`, commit the changed state files, or start from a fresh disposable repository.
-- **Unclear or closed selector:** The log shows `Could not resolve conversion request` or `Selected hotspot(s) are not open`. Run `python3 .agent/scripts/bench.py list --repo-root .`, choose an open hotspot, and test the request with `--dry-run` before you call the API. If the hotspot is closed, reopen it with `python3 .agent/scripts/bench.py mark --id <hotspot-id> --status open`, commit the changed state files, and rerun.
+- **Missing registry or no open hotspots:** The log shows `No hotspot registry was found at .agent/state/hotspots.json`, `The latest benchmark run has no hotspots` or `All hotspots in the latest benchmark run are already converted or ignored`. Run `python3 .agent/scripts/bench.py run --repo-root .`, then stage and commit only the state files with `git add .agent/state/hotspots.json .agent/state/HOTSPOTS.md && git commit -m "Update hotspot state"`, and rerun. Reopen a closed hotspot with `python3 .agent/scripts/bench.py mark --id <hotspot-id> --status open`, commit the changed state files with the same commands, or start from a fresh disposable repository.
+- **Unclear or closed selector:** The log shows `Could not resolve conversion request` or `Selected hotspot(s) are not open`. Run `python3 .agent/scripts/bench.py list --repo-root .`, choose an open hotspot, and test the request with `--dry-run` before you call the API. If the hotspot is closed, reopen it with `python3 .agent/scripts/bench.py mark --id <hotspot-id> --status open`, commit the changed state files with the same `git add` and `git commit` commands, and rerun.
 - **Dirty working tree or agent edits:** The runner treats uncommitted product changes as its own changes. Keep `git status --short` clean before you start. If the log shows `The agent created or changed git commits` or `The agent changed agent or workflow files that must stay untouched`, reset the disposable repository to its baseline commit and rerun:
 
   ```bash
@@ -183,7 +196,7 @@ rm -rf /tmp/slow-code-demo
 
 - **Failed verification benchmark:** The log shows `The benchmark failed after the agent finished` or `Every benchmark target must build and run`. Run `python3 .agent/scripts/bench.py doctor --repo-root . --config .agent/config.json` to find compiler, `gprof`, config or target errors. Confirm `rustc --version` and `cargo --version` work and `./.agent/setup.sh --check` passes. Fix the product or build changes, or reset to the baseline and rerun.
 - **Failed test command or test side effects:** The log shows `Test command failed (exit <code>)` or `Test commands changed repository files after the verification benchmark`. Run `sh tests/run_tests.sh` locally, read `.agent/out/agent-output.md` and `.agent/out/agent-events.jsonl`, and fix the conversion or the test. Tests must not create commits or change repository files. Reset to the baseline and rerun.
-- **Missing converted report:** The log shows `The agent did not write .agent/out/converted.json` or `The agent finished but did not add or change any Rust source`. Read the agent output and events files. Fix the request or the conversion, reset to the baseline and rerun.
+- **Missing converted report:** The log shows `The agent did not write .agent/out/converted.json`, `The agent finished but did not change any product or build files` or `The agent finished but did not add or change any Rust source`. Read the agent output and events files. Fix the request or the conversion, reset to the baseline and rerun.
 
 ## End-to-end conversion request
 

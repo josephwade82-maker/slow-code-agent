@@ -58,8 +58,10 @@ run_setup_in() {
 }
 
 make_target() {
-  mkdir -p "$1/.git" "$1/bench"
+  mkdir -p "$1/.git" "$1/bench/parser" "$1/bench/engine"
   printf 'int main(void) { return 0; }\n' > "$1/bench/sample.c"
+  printf 'int main(void) { return 0; }\n' > "$1/bench/parser/parser_bench.c"
+  printf 'int main(void) { return 0; }\n' > "$1/bench/engine/engine_bench.c"
 }
 
 GOOD_BIN="$TMP_ROOT/good-bin"
@@ -427,7 +429,8 @@ fi
 
 # A failed doctor check shows the doctor error and a useful rerun command
 BAD_DOCTOR_TARGET="$TMP_ROOT/bad-doctor-repo"
-mkdir -p "$BAD_DOCTOR_TARGET/.git" "$BAD_DOCTOR_TARGET/src"
+mkdir -p "$BAD_DOCTOR_TARGET/.git" "$BAD_DOCTOR_TARGET/.agent" "$BAD_DOCTOR_TARGET/src"
+printf '{"auto_discover": true, "targets": []}\n' > "$BAD_DOCTOR_TARGET/.agent/config.json"
 printf 'int main(void) { return 0; }\n' > "$BAD_DOCTOR_TARGET/src/sample.c"
 run_setup "$GOOD_BIN" "$SETUP" --repo "$BAD_DOCTOR_TARGET"
 if [ "$LAST_RC" -eq 1 ] \
@@ -461,6 +464,57 @@ if [ "$LAST_RC" -eq 1 ] \
   pass "failed tool check still installs files and exits 1"
 else
   fail "failed tool check still installs files and exits 1"
+fi
+
+# The setup failure message reports the missing tool count and next step
+MISSING_TOOL_MESSAGE_TARGET="$TMP_ROOT/missing-tool-message-repo"
+make_target "$MISSING_TOOL_MESSAGE_TARGET"
+run_setup "$BAD_NODE_INSTALL" "$SETUP" --repo "$MISSING_TOOL_MESSAGE_TARGET"
+if [ "$LAST_RC" -eq 1 ] \
+  && grep -Fq "Files were installed, but 1 required tool(s) are missing. Install them before running the agent." "$OUT" \
+  && grep -Fq "node v16.0.0 is too old; need Node.js 22 or newer" "$OUT"; then
+  pass "setup failure message reports the missing tool count and next step"
+else
+  fail "setup failure message reports the missing tool count and next step"
+fi
+
+# The setup failure message reports a failed doctor check when tools are also missing
+COMBINED_FAILURE_TARGET="$TMP_ROOT/combined-failure-repo"
+mkdir -p "$COMBINED_FAILURE_TARGET/.git"
+run_setup "$BAD_NODE_INSTALL" "$SETUP" --repo "$COMBINED_FAILURE_TARGET"
+if [ "$LAST_RC" -eq 1 ] \
+  && grep -Fq "source not found: bench/parser/parser_bench.c" "$OUT" \
+  && grep -Fq "Files were installed, but 1 required tool(s) are missing. Install them before running the agent." "$OUT" \
+  && grep -Fq "The project check (bench.py doctor) also failed. Review the errors above, then run python3 .agent/scripts/bench.py doctor." "$OUT"; then
+  pass "setup failure message reports missing tools and a failed doctor check"
+else
+  fail "setup failure message reports missing tools and a failed doctor check"
+fi
+
+# A failed CMake custom build reports the required build flags clearly
+CMAKE_FLAG_TARGET="$TMP_ROOT/cmake-flags-repo"
+mkdir -p "$CMAKE_FLAG_TARGET/.git" "$CMAKE_FLAG_TARGET/.agent"
+cat > "$CMAKE_FLAG_TARGET/.agent/config.json" <<'JSON'
+{
+  "auto_discover": false,
+  "targets": [
+    {
+      "name": "cmake-bench",
+      "build": "echo 'CMake Error: CMAKE_C_FLAGS, CMAKE_CXX_FLAGS and CMAKE_EXE_LINKER_FLAGS must include -pg, and compile flags must include -g' >&2; exit 1",
+      "binary": ".agent/build/cmake-bench/cmake_bench",
+      "run_cwd": "."
+    }
+  ]
+}
+JSON
+run_setup "$GOOD_BIN" "$SETUP" --repo "$CMAKE_FLAG_TARGET"
+if [ "$LAST_RC" -eq 1 ] \
+  && grep -Fq "custom build; doctor cannot verify that -pg and -g reach every file" "$OUT" \
+  && grep -Fq "CMAKE_C_FLAGS, CMAKE_CXX_FLAGS and CMAKE_EXE_LINKER_FLAGS must include -pg, and compile flags must include -g" "$OUT" \
+  && grep -Fq "Files were installed, but the project check (bench.py doctor) failed. Fix the errors above, then run python3 .agent/scripts/bench.py doctor." "$OUT"; then
+  pass "CMake build failure reports the required -pg and -g flags and rerun command"
+else
+  fail "CMake build failure reports the required -pg and -g flags and rerun command"
 fi
 
 # --check fails when Node.js is too old

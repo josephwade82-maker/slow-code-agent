@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "auto_discover": true,
+  "auto_discover": false,
   "benchmark_paths": [
     "bench",
     "benchmarks",
@@ -17,6 +17,8 @@
     "dist",
     "node_modules",
     "target",
+    "tests",
+    "test",
     "vendor",
     "third_party",
     "third-party",
@@ -39,7 +41,7 @@
     "-pg"
   ],
   "include_dirs": [],
-  "runs": 1,
+  "runs": 3,
   "timeout_seconds": 120,
   "build_timeout_seconds": 300,
   "top_n": 25,
@@ -50,5 +52,26 @@
   "pr_comment_mode": "full",
   "pr_comment_top_n": 10,
   "max_scan_files": 5000,
-  "targets": []
+  "targets": [
+    {
+      "name": "parser-bench",
+      "sources": [
+        "bench/parser/parser_bench.c"
+      ],
+      "binary": ".agent/build/parser-bench/parser-bench",
+      "run_cwd": "bench/parser",
+      "language": "c",
+      "runs": 3
+    },
+    {
+      "name": "engine-bench",
+      "sources": [
+        "bench/engine/engine_bench.c"
+      ],
+      "binary": ".agent/build/engine-bench/engine-bench",
+      "run_cwd": "bench/engine",
+      "language": "c",
+      "runs": 3
+    }
+  ]
 }

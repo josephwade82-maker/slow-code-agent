@@ -91,6 +91,7 @@ SELF_CHECK_EXTRA_FILES=(
   "demo/tests/test_objcpp.mm"
   "tests/test_bench.py"
   "tests/test_workflows.py"
+  "tests/test_readme_links.py"
   "tests/test_comment_pr.mjs"
   "tests/test_convert.mjs"
   "tests/test_open_pr.mjs"
@@ -173,8 +174,10 @@ run_self_test() {
   }
 
   write_self_target() {
-    mkdir -p "$1/bench"
+    mkdir -p "$1/bench/parser" "$1/bench/engine"
     printf 'int main(void) { return 0; }\n' > "$1/bench/sample.c"
+    printf 'int main(void) { return 0; }\n' > "$1/bench/parser/parser_bench.c"
+    printf 'int main(void) { return 0; }\n' > "$1/bench/engine/engine_bench.c"
   }
 
   local real_python3=""
@@ -269,16 +272,18 @@ TOOL
   fi
 
   local bad_project="$tmp_root/bad-project-repo"
-  mkdir -p "$bad_project/.git" "$bad_project/src"
+  mkdir -p "$bad_project/.git" "$bad_project/.agent" "$bad_project/src"
+  printf '{"auto_discover": true, "targets": []}\n' > "$bad_project/.agent/config.json"
   printf 'int main(void) { return 0; }\n' > "$bad_project/src/sample.c"
   run_self_cmd "$good_bin" "$SCRIPT_FILE" "$out" --repo "$bad_project"
   if [ "$self_rc" -eq 1 ] \
     && [ -f "$bad_project/.agent/scripts/bench.py" ] \
     && grep -Fq "No benchmark targets found" "$out" \
-    && grep -Fq "project check (bench.py doctor) failed" "$out"; then
-    self_pass "doctor failure after install exits 1"
+    && grep -Fq "Files were installed, but the project check (bench.py doctor) failed." "$out" \
+    && grep -Fq "then run python3 .agent/scripts/bench.py doctor" "$out"; then
+    self_pass "doctor failure after install exits 1 and shows the rerun command"
   else
-    self_fail "doctor failure after install exits 1"
+    self_fail "doctor failure after install exits 1 and shows the rerun command"
   fi
 
   run_self_cmd "$good_bin" "$SCRIPT_FILE" "$out" --check

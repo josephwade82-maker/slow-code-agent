@@ -216,10 +216,15 @@ PY
 run_verify() {
   local label="$1"
   shift
+  local demo_args=()
+  if [ "${1:-}" = "--keep" ]; then
+    demo_args+=(--keep)
+    shift
+  fi
   LAST_TMP="$TMP_ROOT/$label-tmp"
   mkdir -p "$LAST_TMP"
   set +e
-  env TMPDIR="$LAST_TMP" PYTHON="$PYTHON_BIN" "$@" bash "$PKG/verify-demo.sh" >"$OUT" 2>&1
+  env TMPDIR="$LAST_TMP" PYTHON="$PYTHON_BIN" "$@" bash "$PKG/verify-demo.sh" ${demo_args[@]+"${demo_args[@]}"} >"$OUT" 2>&1
   LAST_STATUS=$?
   set -e
 }
@@ -231,6 +236,15 @@ kept_repo() {
     fail "verify-demo.sh did not keep the temporary repository for inspection"
   fi
   printf '%s' "$repo"
+}
+
+kept_snapshot() {
+  local snapshot
+  snapshot="$(sed -n 's/^Failed gate report snapshot: //p' "$OUT" | tail -1)"
+  if [ -z "$snapshot" ] || [ ! -f "$snapshot" ]; then
+    fail "verify-demo.sh did not keep the failed gate report snapshot"
+  fi
+  printf '%s' "$snapshot"
 }
 
 check_baseline_restored() {
@@ -282,6 +296,28 @@ if [ -n "$(find "$LAST_TMP" -mindepth 1 -print -quit)" ]; then
 fi
 echo "  [ok]   success runs all checks and removes the temporary folder"
 
+# --keep: a passing run keeps the repository and the failed gate report snapshot.
+run_verify keep --keep
+if [ "$LAST_STATUS" -ne 0 ]; then
+  fail "--keep success case exited with code $LAST_STATUS"
+fi
+if ! grep -Fq "checks passed; keeping temporary files because --keep was used." "$OUT"; then
+  fail "--keep success case did not explain why it kept the temporary files"
+fi
+if ! grep -Fq "All package checks passed with the demo project." "$OUT"; then
+  fail "--keep success case did not print the final pass line"
+fi
+keep_repo="$(kept_repo)"
+check_baseline_restored "$keep_repo"
+keep_snapshot="$(kept_snapshot)"
+if ! grep -Fq '**FAILED**' "$keep_snapshot"; then
+  fail "--keep failed gate report snapshot does not show the failed gate"
+fi
+if [ -z "$(find "$LAST_TMP" -mindepth 1 -print -quit)" ]; then
+  fail "--keep success case removed the temporary folder"
+fi
+echo "  [ok]   --keep keeps the temporary repository and failed gate report snapshot after a pass"
+
 # Gate failure detection: a gate that ignores the regression fails the check.
 run_verify gate-ignored VERIFY_TEST_BENCH_MODE=ignore-regression
 if [ "$LAST_STATUS" -eq 0 ]; then
@@ -295,6 +331,10 @@ if grep -Fq "All package checks passed" "$OUT"; then
 fi
 ignored_repo="$(kept_repo)"
 check_baseline_restored "$ignored_repo"
+ignored_snapshot="$(kept_snapshot)"
+if ! grep -Fq '**FAILED**' "$ignored_snapshot"; then
+  fail "failed run snapshot does not show the failed gate"
+fi
 if [ -z "$(find "$LAST_TMP" -mindepth 1 -print -quit)" ]; then
   fail "failed run removed the temporary folder instead of keeping it"
 fi
@@ -361,4 +401,4 @@ if grep -Fq "All package checks passed" "$OUT"; then
 fi
 echo "  [ok]   pre-use-check failure exits with a clear error"
 
-printf '\nverify-demo.sh tests passed: 6 cases.\n'
+printf '\nverify-demo.sh tests passed: 7 cases.\n'

@@ -54,6 +54,8 @@ DEFAULT_EXCLUDE_DIRS = [
     "dist",
     "node_modules",
     "target",
+    "tests",
+    "test",
     "vendor",
     "third_party",
     "third-party",
@@ -286,7 +288,10 @@ def auto_targets(root: Path, cfg: dict[str, Any]) -> tuple[list[dict[str, Any]],
             if path.suffix.lower() not in EXT_LANG:
                 continue
             rel = normalize_rel(root, path)
-            under_bench_dir = any(part in paths for part in Path(rel).parts[:-1])
+            parent_parts = Path(rel).parts[:-1]
+            if any(part in ("tests", "test") for part in parent_parts):
+                continue
+            under_bench_dir = any(part in paths for part in parent_parts)
             if not (under_bench_dir or name_re.search(rel)):
                 continue
             if has_main(path):

@@ -314,6 +314,28 @@ class HotspotTrackingTests(unittest.TestCase):
             self.assertEqual(saved["last_run"]["regressions"][0]["status"], "converted")
 
 
+class AutoDiscoveryTests(unittest.TestCase):
+    def test_auto_discovery_ignores_test_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = [
+                "bench/real_bench.c",
+                "bench/tests/nested_bench.c",
+                "tests/test_bench.c",
+                "test/test_perf.c",
+                "live-sample/tests/test_bench.c",
+            ]
+            for rel in files:
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("int main(void) { return 0; }\n", encoding="utf-8")
+
+            targets, notes = bench.auto_targets(root, make_config(exclude_dirs=[]))
+
+        self.assertEqual(notes, [])
+        self.assertEqual([target["sources"] for target in targets], [["bench/real_bench.c"]])
+
+
 class DoctorTargetTests(unittest.TestCase):
     def run_doctor(self, root, compile_error, probe=None):
         fake_gprof = types.SimpleNamespace(returncode=0, stdout="GNU gprof 2.42\n", stderr="")

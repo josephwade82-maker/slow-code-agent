@@ -738,6 +738,27 @@ class BenchmarkWorkflowOrderTests(unittest.TestCase):
                 )
                 self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
+    def test_forgejo_conversion_job_sets_timeout_and_verifies_rust(self):
+        workflow = load_workflow(FORGEJO_BENCHMARK)
+        convert_job = workflow["jobs"]["convert"]
+        self.assertEqual(
+            str(convert_job.get("timeout-minutes")),
+            "90",
+            "the Forgejo conversion job must keep the 90-minute timeout",
+        )
+        steps = job_steps(workflow, "convert")
+        rust_index, rust_step = find_named_step(steps, "Install Rust")
+        rust_command = step_command(rust_step)
+        self.assertIn("rustup.rs", rust_command, "the Forgejo conversion job must install Rust when missing")
+        self.assertIn("rustc --version", rust_command, "Rust setup must print the rustc version")
+        self.assertIn("cargo --version", rust_command, "Rust setup must print the cargo version")
+        ask_index = find_step_index(
+            steps,
+            "Forgejo conversion request step",
+            lambda step: "convert.mjs" in step_command(step),
+        )
+        self.assertLess(rust_index, ask_index, "Rust setup must run before the conversion request")
+
     def test_github_record_job_commits_only_the_downloaded_tracking_artifact(self):
         workflow = load_workflow(GITHUB_BENCHMARK)
         record_job = workflow["jobs"]["record"]
@@ -864,6 +885,23 @@ class PackageCIWorkflowTests(unittest.TestCase):
                 node_command,
                 f"package CI must run Node test file: {test_file.name}",
             )
+
+
+class PackageFileListTests(unittest.TestCase):
+    def test_setup_self_check_lists_every_package_test_file(self):
+        setup_text = (ROOT / "setup.sh").read_text(encoding="utf-8")
+        match = re.search(r"SELF_CHECK_EXTRA_FILES=\((.*?)\n\)", setup_text, re.DOTALL)
+        self.assertIsNotNone(match, "setup.sh must define SELF_CHECK_EXTRA_FILES")
+        listed = set(re.findall(r'"([^"]+)"', match.group(1)))
+        for path in sorted((ROOT / "tests").glob("test_*")):
+            if not path.is_file():
+                continue
+            with self.subTest(test_file=path.name):
+                self.assertIn(
+                    f"tests/{path.name}",
+                    listed,
+                    "setup.sh --self-check must list every package test file",
+                )
 
 
 class NodeSetupTests(unittest.TestCase):
