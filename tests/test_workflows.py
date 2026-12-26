@@ -867,7 +867,7 @@ class PackageCIWorkflowTests(unittest.TestCase):
 
 
 class NodeSetupTests(unittest.TestCase):
-    def test_github_jobs_that_run_node_set_up_node_22(self):
+    def test_github_jobs_that_run_node_set_up_node_24(self):
         jobs_by_workflow = (
             (GITHUB_BENCHMARK, ("benchmark", "convert")),
             (GITHUB_COMMENT, ("comment",)),
@@ -886,8 +886,8 @@ class NodeSetupTests(unittest.TestCase):
                     setup_with = steps[setup_index].get("with") or {}
                     self.assertEqual(
                         str(setup_with.get("node-version")),
-                        "22",
-                        "jobs that run Node must use Node.js 22",
+                        "24",
+                        "jobs that run Node must use Node.js 24",
                     )
                     node_indexes = [
                         index
